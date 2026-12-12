@@ -1,50 +1,57 @@
 <!doctype html><html lang="th"><meta charset="utf-8">
 <style>
 body{margin:0;padding:12px;font:14px system-ui,sans-serif;background:#1f2430;color:#eef}
-button,select{font:inherit;padding:6px 8px;margin:2px;border:1px solid #667;border-radius:4px;background:#2d3446;color:inherit;cursor:pointer}
-h4{margin:10px 0 4px}
+button,select{font:inherit;padding:8px;margin:3px;border:1px solid #667;border-radius:4px;background:#2d3446;color:inherit;cursor:pointer}
 </style>
 <div id="app">กำลังโหลด…</div>
 <script type="module">
-import { OBR, NS, meta, LEVELS, levelName, getFloors, inBox } from "./common.js";
-const app = document.getElementById("app");
-const button = (text, fn) => { const b = document.createElement("button"); b.textContent = text; b.onclick = fn; return b; };
-const title = t => Object.assign(document.createElement("h4"), { textContent: t });
-
-async function mark(patch) {
+import OBR from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+const NS = "local.house-floors2", app = document.getElementById("app");
+const meta = i => i.metadata[NS] || {};
+const button = (text, fn) => {
+  const b = document.createElement("button"); b.textContent = text;
+  b.onclick = () => fn().catch(e => OBR.notification.show("ผิดพลาด: " + (e.message || JSON.stringify(e)), "ERROR"));
+  return b;
+};
+const selected = async () => {
   const ids = await OBR.player.getSelection();
-  if (!ids?.length) return OBR.notification.show("เลือกของบนแมพก่อน");
-  await OBR.scene.items.updateItems(ids, list => list.forEach(i => { i.metadata[NS] = patch(meta(i)); }));
+  if (!ids?.length) throw new Error("เลือกของบนแมพก่อน");
+  return ids;
+};
+const edit = async (ids, fn) => OBR.scene.items.updateItems(ids, list => list.forEach(fn));
+
+// ขึ้นชั้น: เก็บรูปเดิมไว้แล้วทำตัวจริงให้โปร่งใส / ลงชั้น: คืนรูปเดิม
+function setFloor(item, house) {
+  const up = meta(item).up;
+  if (house && !up) {
+    item.metadata[NS] = { ...meta(item), up: { house, image: { ...item.image }, text: structuredClone(item.text) } };
+    item.image = { ...item.image, url: new URL("./clear.png", location.href).href, mime: "image/png" };
+    item.text.plainText = ""; item.text.richText = [];
+  } else if (!house && up) {
+    item.image = up.image; item.text = up.text;
+    const { up: _, ...rest } = meta(item); item.metadata[NS] = rest;
+  }
 }
 
 OBR.onReady(async () => {
-  const stairId = new URLSearchParams(location.search).get("stairs");
-  if (stairId) {
-    const items = await OBR.scene.items.getItems();
-    const floors = await getFloors(items);
-    const t = items.find(i => i.id === stairId);
-    const i = floors.findIndex(f => inBox(t.position, f));
-    app.textContent = "";
-    for (const [d, label] of [[1, "ขึ้น"], [-1, "ลง"]]) {
-      const from = floors[i], to = floors[i + d];
-      if (from && to) app.append(button(`${label}ไป${levelName(to.level)}`, () =>
-        OBR.scene.items.updateItems([stairId], l => l.forEach(x => {
-          x.position = { x: x.position.x - from.min.x + to.min.x, y: x.position.y - from.min.y + to.min.y };
-        })).then(() => location.reload())));
-    }
+  const q = new URLSearchParams(location.search);
+  app.textContent = "";
+  if (q.get("token")) {
+    const up = q.get("up") === "true";
+    app.append(button(up ? "ลงชั้น 1" : "ขึ้นชั้น 2", () => edit([q.get("token")], i => setFloor(i, up ? null : q.get("house")))));
     return;
   }
-  if (await OBR.player.getRole() !== "GM") { app.textContent = "เดินโทเคนของคุณไปที่บันได แล้วปุ่มขึ้น/ลงจะเด้งขึ้นมา"; return; }
-  app.textContent = "";
-  app.append(title("1. เลือกรูปแมพ แล้วกำหนดชั้น"));
-  for (const l of LEVELS) app.append(button(levelName(l), () => mark(m => ({ ...m, floor: l }))));
-  app.append(title("2. เลือกรูปที่วาด แล้วกำหนดชนิด"));
-  for (const [kind, label] of [["indoor","ในบ้าน"],["wall","กำแพง"],["window","หน้าต่าง"],["door","ประตู"],["stairs","บันได"],["hole","รู/โถง"]])
-    app.append(button(label, () => mark(() => ({ kind }))));
-  app.append(button("เปิด/ปิดประตู", () => mark(m => ({ ...m, open: !m.open }))), button("ล้างค่า", () => mark(() => ({}))));
-  app.append(title("3. เลือกโทเคน แล้วเลือกเจ้าของ"));
+  if (await OBR.player.getRole() !== "GM") { app.textContent = "เดินโทเคนไปที่บันได แล้วปุ่มขึ้น/ลงจะเด้งขึ้นมา"; return; }
+  app.append(
+    button("ตั้งรูปที่เลือกเป็นชั้น 2", async () => edit(await selected(), i => { i.metadata[NS] = { floor2: true }; i.visible = false; i.locked = true; })),
+    button("ตั้งรูปวาดที่เลือกเป็นบันได", async () => edit(await selected(), i => { i.metadata[NS] = { stairs: true }; })),
+    button("ล้างค่าที่เลือก", async () => edit(await selected(), i => { delete i.metadata[NS]; i.visible = true; i.locked = false; })));
+  app.append(document.createElement("hr"), "ผนัง หน้าต่าง ประตู: เลือกเครื่องมือ House Floors ที่แถบเครื่องมือของ Owlbear", document.createElement("br"));
   const sel = document.createElement("select");
   for (const p of await OBR.party.getPlayers()) sel.add(new Option(p.name, p.id));
-  app.append(sel, button("มอบให้", () => sel.value && mark(m => ({ ...m, owner: sel.value }))));
+  app.append(document.createElement("hr"), sel, button("มอบโทเคนให้", async () => {
+    if (!sel.value) throw new Error("ยังไม่มีผู้เล่นในห้อง");
+    await edit(await selected(), i => { i.metadata[NS] = { ...meta(i), owner: sel.value }; });
+  }));
 });
 </script>
