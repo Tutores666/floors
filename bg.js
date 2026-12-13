@@ -77,7 +77,7 @@ async function render() {
   const tokens = items.filter(i => i.layer === "CHARACTER" && i.type === "IMAGE");
   const mine = tokens.filter(t => preview ? t.id === preview : (meta(t).owner || t.createdUserId) === me);
   const gm = role === "GM" && !(preview && mine.length);
-  await stairs(items, gm ? [] : mine);
+  await stairs(items, gm ? tokens.filter(t => t.lastModifiedUserId === me) : mine);
 
   const sig = JSON.stringify([look, smoke, preview, role, (await OBR.scene.getMetadata())[NS], items.map(i => [i.id, i.lastModified])]);
   if (sig === lastSig) return;
@@ -208,18 +208,22 @@ async function createTools() {
         d.ready = (async () => {
           const [dpi, all] = await Promise.all([OBR.scene.grid.getDpi(), marks()]);
           const walls = all.filter(i => onThisFloor(i) && ["house", "wall"].includes(meta(i).wall)).flatMap(i => edges(points(i)));
+          const onSeg = (p, [a, b]) => {
+            const dx = b.x-a.x, dy = b.y-a.y, t = Math.max(0, Math.min(1, ((p.x-a.x)*dx + (p.y-a.y)*dy) / (dx*dx + dy*dy || 1)));
+            return { x: a.x + t*dx, y: a.y + t*dy };
+          };
+          const closest = (p, max) => walls.filter(s => segDist(p, s) < max).sort((a, b) => segDist(p, a) - segDist(p, b))[0];
+          const opening = kind === "window" || kind === "door";
+          // ประตู/หน้าต่าง: ยึดกำแพงเส้นที่เริ่มลาก ปลายอีกด้านจึงไม่หลุดออกจากกำแพง
+          const host = opening ? closest(e.pointerPosition, dpi * 0.7) : null;
+          if (opening && !host) {
+            drag = null;
+            return void OBR.notification.show("เริ่มลากบนกำแพง (เช็กเลขชั้นที่กำลังแก้ด้วย)", "WARNING");
+          }
           d.snap = p => {
-            if (kind === "window" || kind === "door") {
-              let best = null;
-              for (const [a, b] of walls) {
-                const dist = segDist(p, [a, b]);
-                if (dist < dpi * 0.4 && (!best || dist < best.dist)) {
-                  const dx = b.x-a.x, dy = b.y-a.y, t = Math.max(0, Math.min(1, ((p.x-a.x)*dx + (p.y-a.y)*dy) / (dx*dx + dy*dy || 1)));
-                  best = { dist, x: a.x + t*dx, y: a.y + t*dy };
-                }
-              }
-              if (best) return { x: best.x, y: best.y };
-            }
+            if (host) return onSeg(p, host);
+            const near = kind === "wall" && closest(p, dpi * 0.25);
+            if (near) return onSeg(p, near);
             const g = dpi / 2;
             return { x: Math.round(p.x / g) * g, y: Math.round(p.y / g) * g };
           };
@@ -243,9 +247,17 @@ async function createTools() {
         const d = drag; drag = null;
         if (!d) return;
         await d.ready;
+        if (!d.snap) return;
         d.end = d.snap(e.pointerPosition);
         d.stop();
         if (Math.hypot(d.end.x - d.start.x, d.end.y - d.start.y) < 5) return;
+        // ลากทับประตู/หน้าต่างเดิม = แทนที่ของเดิม
+        if (kind === "window" || kind === "door") {
+          const mid = { x: (d.start.x + d.end.x) / 2, y: (d.start.y + d.end.y) / 2 };
+          const old = (await marks()).filter(i => ["window", "door"].includes(meta(i).wall) && meta(i).level === level
+            && edges(points(i)).some(s => segDist(mid, s) < 10));
+          if (old.length) await OBR.scene.items.deleteItems(old.map(i => i.id));
+        }
         const item = shape(kind, d.start, d.end);
         item.visible = false;
         await OBR.scene.items.addItems([item]);

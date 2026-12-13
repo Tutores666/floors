@@ -22,6 +22,16 @@ const selected = async () => {
 };
 const edit = async (ids, fn) => OBR.scene.items.updateItems(ids, list => list.forEach(fn));
 
+function contains(h, p) {
+  const pts = h.type === "CURVE" ? h.points.map(v => ({ x: h.position.x + v.x * h.scale.x, y: h.position.y + v.y * h.scale.y }))
+    : [[0,0],[1,0],[1,1],[0,1]].map(([x, y]) => ({ x: h.position.x + x * h.width * h.scale.x, y: h.position.y + y * h.height * h.scale.y }));
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i], b = pts[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x-a.x)*(p.y-a.y)/(b.y-a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 // ขึ้นชั้น: เก็บรูปเดิมไว้แล้วทำตัวจริงให้โปร่งใส / ลงชั้น: คืนรูปเดิม
 // ชั้น 1 = รูปโทเคนปกติ / ชั้นอื่น = ตัวจริงโปร่งใส แล้วเก็บรูปเดิมไว้
@@ -40,6 +50,7 @@ function setFloor(item, house, level) {
 OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
   app.textContent = "";
+  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.3" }));
   if (q.get("token")) {
     document.body.className = "stairs";
     const levels = q.get("levels").split(",").map(Number);
@@ -85,6 +96,27 @@ OBR.onReady(async () => {
     document.createElement("hr"));
   const num = Object.assign(document.createElement("input"), { type: "number", value: 2 });
   num.style.width = "60px";
+  const goal = Object.assign(document.createElement("input"), { type: "number", value: 2 });
+  goal.style.width = "60px";
+  app.append("ส่งโทเคนที่เลือกไปชั้น ", goal, button("ส่ง", async () => {
+    const level = Number(goal.value), ids = await selected();
+    if (!Number.isInteger(level) || level === 0) throw new Error("ใส่เลขชั้น เช่น 1, 2 หรือ -1");
+    const all = await OBR.scene.items.getItems();
+    const [token] = all.filter(i => ids.includes(i.id) && i.layer === "CHARACTER" && i.type === "IMAGE");
+    if (!token) throw new Error("เลือกโทเคนก่อน");
+    let house = meta(token).up?.house;
+    if (level !== 1) {
+      const houses = all.filter(i => meta(i).wall === "house");
+      house = house || houses.find(h => contains(h, token.position))?.id;
+      if (!house) throw new Error("โทเคนไม่ได้อยู่ในกรอบบ้าน");
+      const outline = houses.find(h => h.id === house);
+      let found = false;
+      for (const f of all.filter(i => meta(i).floor === level))
+        if (contains(outline, (await OBR.scene.items.getItemBounds([f.id])).center)) found = true;
+      if (!found) throw new Error(`บ้านนี้ยังไม่ได้ตั้งรูป${floorName(level)}`);
+    }
+    await edit([token.id], i => setFloor(i, house, level));
+  }), document.createElement("br"));
   app.append("ชั้นของรูป (ติดลบ = ใต้ดิน) ", num,
     button("ตั้งรูปที่เลือกเป็นชั้นนี้", async () => {
       const l = Number(num.value);
