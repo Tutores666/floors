@@ -20,30 +20,62 @@ const selected = async () => {
 };
 const edit = async (ids, fn) => OBR.scene.items.updateItems(ids, list => list.forEach(fn));
 
+const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 // ขึ้นชั้น: เก็บรูปเดิมไว้แล้วทำตัวจริงให้โปร่งใส / ลงชั้น: คืนรูปเดิม
-function setFloor(item, house) {
-  const up = meta(item).up;
-  if (house && !up) {
-    item.metadata[NS] = { ...meta(item), up: { house, image: { ...item.image }, text: structuredClone(item.text) } };
-    item.image = { ...item.image, url: new URL("./clear.png", location.href).href, mime: "image/png" };
-    item.text.plainText = ""; item.text.richText = [];
-  } else if (!house && up) {
-    item.image = up.image; item.text = up.text;
-    const { up: _, ...rest } = meta(item); item.metadata[NS] = rest;
+// ชั้น 1 = รูปโทเคนปกติ / ชั้นอื่น = ตัวจริงโปร่งใส แล้วเก็บรูปเดิมไว้
+function setFloor(item, house, level) {
+  const { up, ...rest } = meta(item);
+  if (level === 1) {
+    if (up) { item.image = up.image; item.text = up.text; item.metadata[NS] = rest; }
+    return;
   }
+  const saved = up || { image: { ...item.image }, text: structuredClone(item.text) };
+  item.metadata[NS] = { ...rest, up: { ...saved, house, level } };
+  item.image = { ...saved.image, url: new URL("./clear.png", location.href).href, mime: "image/png" };
+  item.text.plainText = ""; item.text.richText = [];
 }
 
 OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
   app.textContent = "";
   if (q.get("token")) {
-    const up = q.get("up") === "true";
-    app.append(button(up ? "ลงชั้น 1" : "ขึ้นชั้น 2", () => edit([q.get("token")], i => setFloor(i, up ? null : q.get("house")))));
+    for (const [key, label] of [["up", "ขึ้น"], ["down", "ลง"]]) {
+      const l = Number(q.get(key));
+      if (l) app.append(button(`${label}ไป${floorName(l)}`, () => edit([q.get("token")], i => setFloor(i, q.get("house"), l))));
+    }
     return;
   }
-  if (await OBR.player.getRole() !== "GM") { app.textContent = "เดินโทเคนไปที่บันได แล้วปุ่มขึ้น/ลงจะเด้งขึ้นมา"; return; }
-  app.append(
-    button("ตั้งรูปที่เลือกเป็นชั้น 2", async () => edit(await selected(), i => { i.metadata[NS] = { floor2: true }; i.visible = false; i.locked = true; })),
+  if (await OBR.player.getRole() !== "GM") {
+    const look = async () => !!(await OBR.player.getMetadata())[NS]?.look;
+    const toggle = button("", async () => {
+      const on = !(await look());
+      await OBR.player.setMetadata({ [NS]: { look: on } });
+      toggle.textContent = on ? "ปิดมองลงรู" : "เปิดมองลงรู";
+    });
+    toggle.textContent = await look() ? "ปิดมองลงรู" : "เปิดมองลงรู";
+    app.append("เดินไปที่บันไดเพื่อขึ้น/ลง", document.createElement("br"), toggle);
+    return;
+  }
+  const setPreview = async id => OBR.player.setMetadata({ [NS]: { preview: id } });
+  const smokeOn = async () => !!(await OBR.scene.getMetadata())[NS]?.smoke;
+  const mode = button("", async () => {
+    const on = !(await smokeOn());
+    await OBR.scene.setMetadata({ [NS]: { smoke: on } });
+    mode.textContent = on ? "ความมืด: Smoke" : "ความมืด: House Floors";
+  });
+  mode.textContent = await smokeOn() ? "ความมืด: Smoke" : "ความมืด: House Floors";
+  app.append(mode, document.createElement("br"),
+    button("ดูมุมมองโทเคนที่เลือก", async () => setPreview((await selected())[0])),
+    button("กลับเป็นมุมมอง DM", async () => setPreview(null)), document.createElement("hr"));
+  const num = Object.assign(document.createElement("input"), { type: "number", value: 2 });
+  num.style.width = "60px";
+  app.append("ชั้นของรูป (ติดลบ = ใต้ดิน) ", num,
+    button("ตั้งรูปที่เลือกเป็นชั้นนี้", async () => {
+      const l = Number(num.value);
+      if (!Number.isInteger(l) || l === 0 || l === 1) throw new Error("ใส่ 2, 3, ... หรือ -1, -2, ... (ชั้น 1 คือแมพเมือง)");
+      await edit(await selected(), i => { i.metadata[NS] = { floor: l }; i.visible = false; i.locked = true; });
+    }),
+    button("พาโทเคนที่เลือกกลับชั้น 1", async () => edit(await selected(), i => setFloor(i, null, 1))),
     button("ตั้งรูปวาดที่เลือกเป็นบันได", async () => edit(await selected(), i => { i.metadata[NS] = { stairs: true }; })),
     button("ล้างค่าที่เลือก", async () => edit(await selected(), i => { delete i.metadata[NS]; i.visible = true; i.locked = false; })));
   app.append(document.createElement("hr"), "ผนัง หน้าต่าง ประตู: เลือกเครื่องมือ House Floors ที่แถบเครื่องมือของ Owlbear", document.createElement("br"));
