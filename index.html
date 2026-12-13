@@ -2,6 +2,8 @@
 <style>
 body{margin:0;padding:12px;font:14px system-ui,sans-serif;background:#1f2430;color:#eef}
 button,select{font:inherit;padding:8px;margin:3px;border:1px solid #667;border-radius:4px;background:#2d3446;color:inherit;cursor:pointer}
+body.stairs{padding:0;background:transparent;text-align:center}
+.stairs button{width:64px;height:64px;margin:4px;padding:4px;border-radius:50%;border:2px solid #fff;font-weight:700}
 </style>
 <div id="app">กำลังโหลด…</div>
 <script type="module">
@@ -39,10 +41,19 @@ OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
   app.textContent = "";
   if (q.get("token")) {
-    for (const [key, label] of [["up", "ขึ้น"], ["down", "ลง"]]) {
-      const l = Number(q.get(key));
-      if (l) app.append(button(`${label}ไป${floorName(l)}`, () => edit([q.get("token")], i => setFloor(i, q.get("house"), l))));
-    }
+    document.body.className = "stairs";
+    const levels = q.get("levels").split(",").map(Number);
+    q.get("stairs").split(",").forEach((id, k) => {
+      const [item] = [levels[k]];
+      const go = button("", async () => {
+        const [stair] = await OBR.scene.items.getItems([id]);
+        const to = meta(stair).to;
+        await edit([q.get("token")], i => { setFloor(i, to.house, to.level); i.position = { x: to.x, y: to.y }; });
+      });
+      go.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h5v-5h5v-5h5V6h3"/></svg><br>${item < 0 ? "B" + -item : item + "F"}`;
+      go.title = "ไป" + floorName(item);
+      app.append(go);
+    });
     return;
   }
   if (await OBR.player.getRole() !== "GM") {
@@ -60,13 +71,18 @@ OBR.onReady(async () => {
   const smokeOn = async () => !!(await OBR.scene.getMetadata())[NS]?.smoke;
   const mode = button("", async () => {
     const on = !(await smokeOn());
-    await OBR.scene.setMetadata({ [NS]: { smoke: on } });
+    await OBR.scene.setMetadata({ [NS]: { ...(await OBR.scene.getMetadata())[NS], smoke: on } });
     mode.textContent = on ? "ความมืด: Smoke" : "ความมืด: House Floors";
   });
   mode.textContent = await smokeOn() ? "ความมืด: Smoke" : "ความมืด: House Floors";
   app.append(mode, document.createElement("br"),
     button("ดูมุมมองโทเคนที่เลือก", async () => setPreview((await selected())[0])),
     button("กลับเป็นมุมมอง DM", async () => setPreview(null)), document.createElement("hr"));
+  const range = Object.assign(document.createElement("input"), { type: "number", value: (await OBR.scene.getMetadata())[NS]?.range || 30 });
+  range.style.width = "60px";
+  range.onchange = async () => OBR.scene.setMetadata({ [NS]: { ...(await OBR.scene.getMetadata())[NS], range: Number(range.value) } });
+  app.append("ระยะมอง (ช่อง) ", range, button("เปิด/ปิดความมืด", async () => OBR.scene.fog.setFilled(!(await OBR.scene.fog.getFilled()))),
+    document.createElement("hr"));
   const num = Object.assign(document.createElement("input"), { type: "number", value: 2 });
   num.style.width = "60px";
   app.append("ชั้นของรูป (ติดลบ = ใต้ดิน) ", num,
@@ -76,7 +92,6 @@ OBR.onReady(async () => {
       await edit(await selected(), i => { i.metadata[NS] = { floor: l }; i.visible = false; i.locked = true; });
     }),
     button("พาโทเคนที่เลือกกลับชั้น 1", async () => edit(await selected(), i => setFloor(i, null, 1))),
-    button("ตั้งรูปวาดที่เลือกเป็นบันได", async () => edit(await selected(), i => { i.metadata[NS] = { stairs: true }; })),
     button("ล้างค่าที่เลือก", async () => edit(await selected(), i => { delete i.metadata[NS]; i.visible = true; i.locked = false; })));
   app.append(document.createElement("hr"), "ผนัง หน้าต่าง ประตู: เลือกเครื่องมือ House Floors ที่แถบเครื่องมือของ Owlbear", document.createElement("br"));
   const sel = document.createElement("select");
