@@ -50,12 +50,18 @@ function setFloor(item, house, level) {
 OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
   app.textContent = "";
-  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.3" }));
+  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.4" }));
   if (q.get("token")) {
     document.body.className = "stairs";
-    const levels = q.get("levels").split(",").map(Number);
+    const levels = q.get("levels").split(",");
     q.get("stairs").split(",").forEach((id, k) => {
-      const [item] = [levels[k]];
+      if (levels[k] === "open" || levels[k] === "close") {
+        app.append(button(levels[k] === "open" ? "เปิด🚪" : "ปิด🚪", () => edit([id], i => {
+          i.metadata[NS] = { ...meta(i), open: !meta(i).open }; i.style.strokeDash = meta(i).open ? [20, 20] : [];
+        })));
+        return;
+      }
+      const item = Number(levels[k]);
       const go = button("", async () => {
         const [stair] = await OBR.scene.items.getItems([id]);
         const to = meta(stair).to;
