@@ -111,9 +111,10 @@ async function render() {
   // กำแพงของชั้นผู้ดู + แสงที่เกาะโทเคน: Owlbear วาดเงาเองแบบเรียลไทม์ (โหมด Smoke ใช้แสงของ Smoke)
   const viewLevel = up?.level ?? 1;
   const [dpi, sm] = await Promise.all([OBR.scene.grid.getDpi(), OBR.scene.getMetadata()]);
+  const block = !!sm[NS]?.block && !gm; // กำแพงกันเดิน (ตัวเลือก) DM เดินทะลุได้
   for (const [p, q] of wallSegs(items.filter(i => meta(i).wall), viewLevel, dpi))
-    out.push(buildWall().points([p, q]).doubleSided(true)
-      .metadata({ [NS]: { ours: true, key: "wall" + JSON.stringify([p, q]) } }).build());
+    out.push(buildWall().points([p, q]).doubleSided(true).blocking(block)
+      .metadata({ [NS]: { ours: true, key: `wall${block}` + JSON.stringify([p, q]) } }).build());
   if (role === "GM" && !preview) {
     const marked = items.filter(i => meta(i).wall);
     for (const [p, q] of wallSegs(marked, level, dpi, true))

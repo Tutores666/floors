@@ -50,7 +50,7 @@ function setFloor(item, house, level) {
 OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
   app.textContent = "";
-  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.4" }));
+  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.5" }));
   if (q.get("token")) {
     document.body.className = "stairs";
     const levels = q.get("levels").split(",");
@@ -98,6 +98,13 @@ OBR.onReady(async () => {
   const range = Object.assign(document.createElement("input"), { type: "number", value: (await OBR.scene.getMetadata())[NS]?.range || 30 });
   range.style.width = "60px";
   range.onchange = async () => OBR.scene.setMetadata({ [NS]: { ...(await OBR.scene.getMetadata())[NS], range: Number(range.value) } });
+  const blockBtn = button("", async () => {
+    const meta0 = (await OBR.scene.getMetadata())[NS] || {};
+    await OBR.scene.setMetadata({ [NS]: { ...meta0, block: !meta0.block } });
+    blockBtn.textContent = !meta0.block ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
+  });
+  blockBtn.textContent = (await OBR.scene.getMetadata())[NS]?.block ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
+  app.append(blockBtn, document.createElement("br"));
   app.append("ระยะมอง (ช่อง) ", range, button("เปิด/ปิดความมืด", async () => OBR.scene.fog.setFilled(!(await OBR.scene.fog.getFilled()))),
     document.createElement("hr"));
   const num = Object.assign(document.createElement("input"), { type: "number", value: 2 });
