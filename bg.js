@@ -109,19 +109,31 @@ async function render() {
       .metadata({ [NS]: { ours: true, key: "hole" + JSON.stringify(p) } }).build());
   }
   // กำแพงของชั้นผู้ดู + แสงที่เกาะโทเคน: Owlbear วาดเงาเองแบบเรียลไทม์ (โหมด Smoke ใช้แสงของ Smoke)
-  const viewLevel = up?.level ?? 1;
+  const viewLevel = role === "GM" && !preview ? level : up?.level ?? 1;
   const [dpi, sm] = await Promise.all([OBR.scene.grid.getDpi(), OBR.scene.getMetadata()]);
   const block = !!sm[NS]?.block && !gm; // กำแพงกันเดิน (ตัวเลือก) DM เดินทะลุได้
   for (const [p, q] of wallSegs(items.filter(i => meta(i).wall), viewLevel, dpi))
     out.push(buildWall().points([p, q]).doubleSided(true).blocking(block)
       .metadata({ [NS]: { ours: true, key: `wall${block}` + JSON.stringify([p, q]) } }).build());
   if (role === "GM" && !preview) {
-    const marked = items.filter(i => meta(i).wall);
-    for (const [p, q] of wallSegs(marked, level, dpi, true))
-      out.push(buildLine().startPosition(p).endPosition(q).strokeColor(COLORS.wall).strokeWidth(8).layer("POINTER")
-        .locked(true).disableHit(true).metadata({ [NS]: { ours: true, key: "edit" + JSON.stringify([p, q]) } }).build());
-    const old = marked.filter(i => ["house", "wall"].includes(meta(i).wall) && i.style?.strokeOpacity !== 0);
-    if (old.length) await OBR.scene.items.updateItems(old.map(i => i.id), l => l.forEach(i => { i.style.strokeOpacity = 0; }));
+    const marked = items.filter(i => meta(i).wall || meta(i).to);
+    const line = (p, q, color, dash, key) => out.push(buildLine().startPosition(p).endPosition(q).strokeColor(color)
+      .strokeWidth(8).strokeDash(dash).layer("POINTER").locked(true).disableHit(true)
+      .metadata({ [NS]: { ours: true, key: key + JSON.stringify([p, q]) } }).build());
+    for (const [p, q] of wallSegs(marked.filter(i => meta(i).wall), level, dpi, true)) line(p, q, COLORS.wall, [], "edit");
+    for (const i of marked.filter(i => meta(i).level === level)) {
+      const kind = meta(i).wall;
+      if (meta(i).to) out.push(buildShape().shapeType("CIRCLE").width(dpi * 0.6).height(dpi * 0.6).position(i.position)
+        .fillColor("#ab4aba").fillOpacity(0.4).strokeColor("#ab4aba").layer("POINTER").locked(true).disableHit(true)
+        .metadata({ [NS]: { ours: true, key: "stair" + i.id + i.position.x } }).build());
+      else if (kind === "hole") edges(points(i)).forEach(([p, q]) => line(p, q, COLORS.hole, [], "edit"));
+      else if (kind !== "house" && kind !== "wall") edges(points(i)).forEach(([p, q]) =>
+        line(p, q, kind === "gap" ? "#888888" : COLORS[kind], kind === "gap" ? [4, 24] : meta(i).open ? [20, 20] : [], "edit" + kind + !!meta(i).open));
+    }
+    // ซ่อนของจริงทั้งหมด จอ DM เห็นเฉพาะชั้นที่กำลังแก้ (ที่วาดไว้ข้างบน)
+    const shown = marked.filter(i => i.visible !== false || i.style?.strokeOpacity !== 0 || i.style?.fillOpacity !== 0);
+    if (shown.length) await OBR.scene.items.updateItems(shown.map(i => i.id), l => l.forEach(i => {
+      i.visible = false; if (i.style) { i.style.strokeOpacity = 0; i.style.fillOpacity = 0; } }));
   }
   const range = sm[NS]?.range || 30;
   if (!gm && !smoke) for (const t of mine.filter(t => (meta(t).up?.level ?? 1) === viewLevel))
@@ -287,7 +299,7 @@ async function createTools() {
         }
         const item = shape(kind, d.start, d.end);
         item.visible = false;
-        if (kind === "house" || kind === "wall") item.style.strokeOpacity = 0;
+        item.style.strokeOpacity = 0;
         await OBR.scene.items.addItems([item]);
       },
       onToolDragCancel: async () => {
@@ -357,7 +369,7 @@ async function createTools() {
       if (!house) return void OBR.notification.show("จุดบันไดอย่างน้อยหนึ่งจุดต้องอยู่ในกรอบบ้าน", "WARNING");
       const mark = (at, lv, to) => {
         const m = buildShape().shapeType("CIRCLE").width(dpi * 0.6).height(dpi * 0.6).position(at)
-          .fillOpacity(0.3).fillColor("#ab4aba").strokeColor("#ab4aba").layer("DRAWING").locked(true)
+          .fillOpacity(0).fillColor("#ab4aba").strokeOpacity(0).strokeColor("#ab4aba").layer("DRAWING").locked(true)
           .metadata({ [NS]: { stairs: true, level: lv, to: { ...to, house: house.id } } }).build();
         m.visible = false;
         return m;
@@ -397,5 +409,8 @@ OBR.onReady(() => {
   OBR.scene.onReadyChange(() => { lastSig = ""; popup = ""; update(); });
   OBR.player.onChange(update);
   update();
+  OBR.player.getRole().then(async r => {
+    if (r === "GM" && !(await OBR.scene.fog.getFilled())) OBR.notification.show("ความมืดยังปิดอยู่ เปิดได้ที่แผง House Floors", "WARNING");
+  });
   createTools().catch(e => OBR.notification.show("House Floors: " + e.message, "ERROR"));
 });

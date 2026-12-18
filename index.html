@@ -41,7 +41,7 @@ function setFloor(item, house, level) {
     if (up) { item.image = up.image; item.text = up.text; item.metadata[NS] = rest; }
     return;
   }
-  const saved = up || { image: { ...item.image }, text: structuredClone(item.text) };
+  const saved = up || { image: { ...item.image }, text: JSON.parse(JSON.stringify(item.text)) };
   item.metadata[NS] = { ...rest, up: { ...saved, house, level } };
   item.image = { ...saved.image, url: new URL("./clear.png", location.href).href, mime: "image/png" };
   item.text.plainText = ""; item.text.richText = [];
@@ -50,7 +50,7 @@ function setFloor(item, house, level) {
 OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
   app.textContent = "";
-  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.5" }));
+  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.6" }));
   if (q.get("token")) {
     document.body.className = "stairs";
     const levels = q.get("levels").split(",");
@@ -105,7 +105,13 @@ OBR.onReady(async () => {
   });
   blockBtn.textContent = (await OBR.scene.getMetadata())[NS]?.block ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
   app.append(blockBtn, document.createElement("br"));
-  app.append("ระยะมอง (ช่อง) ", range, button("เปิด/ปิดความมืด", async () => OBR.scene.fog.setFilled(!(await OBR.scene.fog.getFilled()))),
+  const fog = button("", async () => {
+    await OBR.scene.fog.setFilled(!(await OBR.scene.fog.getFilled()));
+  });
+  const showFog = on => fog.textContent = on ? "ความมืด: เปิดอยู่ (กดเพื่อปิด)" : "ความมืด: ปิดอยู่ (กดเพื่อเปิด)";
+  showFog(await OBR.scene.fog.getFilled());
+  OBR.scene.fog.onChange(f => showFog(f.filled));
+  app.append("ระยะมอง (ช่อง) ", range, fog, document.createElement("br"),
     document.createElement("hr"));
   const num = Object.assign(document.createElement("input"), { type: "number", value: 2 });
   num.style.width = "60px";
