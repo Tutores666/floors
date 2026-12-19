@@ -4,6 +4,8 @@ body{margin:0;padding:12px;font:14px system-ui,sans-serif;background:#1f2430;col
 button,select{font:inherit;padding:8px;margin:3px;border:1px solid #667;border-radius:4px;background:#2d3446;color:inherit;cursor:pointer}
 body.stairs{padding:0;background:transparent;text-align:center}
 .stairs button{width:64px;height:64px;margin:4px;padding:4px;border-radius:50%;border:2px solid #fff;font-weight:700}
+body.hud{padding:0;background:transparent}
+.hud #app{display:inline-block;padding:8px 12px;border-radius:8px;background:#1f2430ee;border:1px solid #667;font-size:13px}
 </style>
 <div id="app">กำลังโหลด…</div>
 <script type="module">
@@ -49,8 +51,23 @@ function setFloor(item, house, level) {
 
 OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
+  if (q.get("hud")) {
+    document.body.className = "hud";
+    const names = { house: "ลากกรอบบ้าน", poly: "กรอบบ้านหลายเหลี่ยม", wall: "กำแพง", polywall: "กำแพงหลายเหลี่ยม", window: "หน้าต่าง",
+      door: "ประตู", hole: "รูพื้น", stairs: "บันได", erase: "ลบ" };
+    const draw = async () => {
+      const pm = await OBR.player.getMetadata(), lv = pm[NS + "/level"] ?? 1;
+      const mode = ((await OBR.tool.getActiveToolMode()) || "").split("/").pop();
+      const all = await OBR.scene.items.getItems(i => meta(i).wall || meta(i).to);
+      const n = k => all.filter(i => meta(i).wall === k && (k === "house" || meta(i).level === lv)).length;
+      app.innerHTML = `<b>${floorName(lv)}</b> · โหมด: ${names[mode] || "—"} · กรอบบ้าน ${n("house")} กำแพง ${n("wall")} ประตู ${n("door")} หน้าต่าง ${n("window")}`;
+    };
+    await draw();
+    OBR.player.onChange(draw); OBR.tool.onToolModeChange(draw); OBR.scene.items.onChange(draw);
+    return;
+  }
   app.textContent = "";
-  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.8" }));
+  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.9" }));
   if (q.get("token")) {
     document.body.className = "stairs";
     const levels = q.get("levels").split(",");
@@ -100,7 +117,7 @@ OBR.onReady(async () => {
   app.append(button("ตรวจระบบ", async () => {
     const [fogOn, pm, local] = await Promise.all([OBR.scene.fog.getFilled(), OBR.player.getMetadata(), OBR.scene.local.getItems()]);
     const count = {}; local.forEach(i => { count[i.type] = (count[i.type] || 0) + 1; });
-    report.textContent = JSON.stringify({ รุ่น: "1.8", หมอกเปิด: fogOn, ของบนเครื่องนี้: count, สถานะ: pm[NS + "/debug"] || "ยังไม่มี (ลองขยับของบนแมพ)" }, null, 1);
+    report.textContent = JSON.stringify({ รุ่น: "1.9", หมอกเปิด: fogOn, ของบนเครื่องนี้: count, สถานะ: pm[NS + "/debug"] || "ยังไม่มี (ลองขยับของบนแมพ)" }, null, 1);
   }), button("ทดสอบหมอก (10 วินาที)", async () => {
     // วางแสงกับกำแพงทดสอบกลางจอ ไม่เกี่ยวกับตรรกะของ extension
     await OBR.scene.fog.setFilled(true);
