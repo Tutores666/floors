@@ -7,7 +7,7 @@ body.stairs{padding:0;background:transparent;text-align:center}
 </style>
 <div id="app">กำลังโหลด…</div>
 <script type="module">
-import OBR from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+import OBR, { buildLight, buildWall } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 const NS = "local.house-floors2", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const button = (text, fn) => {
@@ -50,7 +50,7 @@ function setFloor(item, house, level) {
 OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
   app.textContent = "";
-  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.6" }));
+  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.7" }));
   if (q.get("token")) {
     document.body.className = "stairs";
     const levels = q.get("levels").split(",");
@@ -95,6 +95,23 @@ OBR.onReady(async () => {
   app.append(mode, document.createElement("br"),
     button("ดูมุมมองโทเคนที่เลือก", async () => setPreview((await selected())[0])),
     button("กลับเป็นมุมมอง DM", async () => setPreview(null)), document.createElement("hr"));
+  const report = document.createElement("pre");
+  report.style.cssText = "white-space:pre-wrap;font-size:12px;background:#111;padding:6px;border-radius:4px";
+  app.append(button("ตรวจระบบ", async () => {
+    const [fogOn, pm, local] = await Promise.all([OBR.scene.fog.getFilled(), OBR.player.getMetadata(), OBR.scene.local.getItems()]);
+    const count = {}; local.forEach(i => { count[i.type] = (count[i.type] || 0) + 1; });
+    report.textContent = JSON.stringify({ รุ่น: "1.7", หมอกเปิด: fogOn, ของบนเครื่องนี้: count, สถานะ: pm[NS + "/debug"] || "ยังไม่มี (ลองขยับของบนแมพ)" }, null, 1);
+  }), button("ทดสอบหมอก (10 วินาที)", async () => {
+    // วางแสงกับกำแพงทดสอบกลางจอ ไม่เกี่ยวกับตรรกะของ extension
+    await OBR.scene.fog.setFilled(true);
+    const dpi = await OBR.scene.grid.getDpi();
+    const c = await OBR.viewport.inverseTransformPoint({ x: (await OBR.viewport.getWidth()) / 2, y: (await OBR.viewport.getHeight()) / 2 });
+    const light = buildLight().position(c).attenuationRadius(dpi * 6).sourceRadius(dpi * 0.2).metadata({ [NS]: { test: true } }).build();
+    const wall = buildWall().points([{ x: c.x + dpi * 2, y: c.y - dpi * 2 }, { x: c.x + dpi * 2, y: c.y + dpi * 2 }]).metadata({ [NS]: { test: true } }).build();
+    await OBR.scene.local.addItems([light, wall]);
+    OBR.notification.show("ควรเห็นวงสว่างกลางจอ มีเงาหลังเส้นกำแพงทางขวา และที่อื่นมืด");
+    setTimeout(() => OBR.scene.local.deleteItems([light.id, wall.id]), 10000);
+  }), report, document.createElement("hr"));
   const range = Object.assign(document.createElement("input"), { type: "number", value: (await OBR.scene.getMetadata())[NS]?.range || 30 });
   range.style.width = "60px";
   range.onchange = async () => OBR.scene.setMetadata({ [NS]: { ...(await OBR.scene.getMetadata())[NS], range: Number(range.value) } });

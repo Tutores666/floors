@@ -145,6 +145,10 @@ async function render() {
   if (add.length) await OBR.scene.local.addItems(add);
   if (drop.length) await OBR.scene.local.deleteItems(drop);
   lastSig = sig;
+  const stat = { at: new Date().toLocaleTimeString(), role, gm, preview: !!preview, viewLevel, mine: mine.length,
+    houses: houses.length, floors: floors.length, walls: out.filter(i => i.type === "WALL").length,
+    lights: out.filter(i => i.type === "LIGHT").length, smoke, block };
+  await OBR.player.setMetadata({ [NS + "/debug"]: stat });
 }
 
 async function stairs(items, mine) {
@@ -175,7 +179,7 @@ async function update() {
   if (running) { again = true; return; }
   running = true;
   try { do { again = false; await render(); } while (again); }
-  catch (e) { console.error(e); OBR.notification.show("House Floors: " + (e.message || JSON.stringify(e)), "ERROR"); }
+  catch (e) { console.error(e); OBR.player.setMetadata({ [NS + "/debug"]: { error: String(e.message || JSON.stringify(e)) } }); OBR.notification.show("House Floors: " + (e.message || JSON.stringify(e)), "ERROR"); }
   finally { running = false; }
 }
 
