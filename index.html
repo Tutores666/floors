@@ -50,7 +50,7 @@ function setFloor(item, house, level) {
 OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
   app.textContent = "";
-  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.7" }));
+  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.8" }));
   if (q.get("token")) {
     document.body.className = "stairs";
     const levels = q.get("levels").split(",");
@@ -100,7 +100,7 @@ OBR.onReady(async () => {
   app.append(button("ตรวจระบบ", async () => {
     const [fogOn, pm, local] = await Promise.all([OBR.scene.fog.getFilled(), OBR.player.getMetadata(), OBR.scene.local.getItems()]);
     const count = {}; local.forEach(i => { count[i.type] = (count[i.type] || 0) + 1; });
-    report.textContent = JSON.stringify({ รุ่น: "1.7", หมอกเปิด: fogOn, ของบนเครื่องนี้: count, สถานะ: pm[NS + "/debug"] || "ยังไม่มี (ลองขยับของบนแมพ)" }, null, 1);
+    report.textContent = JSON.stringify({ รุ่น: "1.8", หมอกเปิด: fogOn, ของบนเครื่องนี้: count, สถานะ: pm[NS + "/debug"] || "ยังไม่มี (ลองขยับของบนแมพ)" }, null, 1);
   }), button("ทดสอบหมอก (10 วินาที)", async () => {
     // วางแสงกับกำแพงทดสอบกลางจอ ไม่เกี่ยวกับตรรกะของ extension
     await OBR.scene.fog.setFilled(true);
@@ -115,12 +115,13 @@ OBR.onReady(async () => {
   const range = Object.assign(document.createElement("input"), { type: "number", value: (await OBR.scene.getMetadata())[NS]?.range || 30 });
   range.style.width = "60px";
   range.onchange = async () => OBR.scene.setMetadata({ [NS]: { ...(await OBR.scene.getMetadata())[NS], range: Number(range.value) } });
+  const blockOn = async () => (await OBR.scene.getMetadata())[NS]?.block !== false;
   const blockBtn = button("", async () => {
-    const meta0 = (await OBR.scene.getMetadata())[NS] || {};
-    await OBR.scene.setMetadata({ [NS]: { ...meta0, block: !meta0.block } });
-    blockBtn.textContent = !meta0.block ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
+    const on = await blockOn();
+    await OBR.scene.setMetadata({ [NS]: { ...((await OBR.scene.getMetadata())[NS] || {}), block: !on } });
+    blockBtn.textContent = !on ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
   });
-  blockBtn.textContent = (await OBR.scene.getMetadata())[NS]?.block ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
+  blockBtn.textContent = (await blockOn()) ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
   app.append(blockBtn, document.createElement("br"));
   const fog = button("", async () => {
     await OBR.scene.fog.setFilled(!(await OBR.scene.fog.getFilled()));

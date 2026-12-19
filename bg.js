@@ -111,7 +111,7 @@ async function render() {
   // กำแพงของชั้นผู้ดู + แสงที่เกาะโทเคน: Owlbear วาดเงาเองแบบเรียลไทม์ (โหมด Smoke ใช้แสงของ Smoke)
   const viewLevel = role === "GM" && !preview ? level : up?.level ?? 1;
   const [dpi, sm] = await Promise.all([OBR.scene.grid.getDpi(), OBR.scene.getMetadata()]);
-  const block = !!sm[NS]?.block && !gm; // กำแพงกันเดิน (ตัวเลือก) DM เดินทะลุได้
+  const block = sm[NS]?.block !== false && !gm; // กำแพงกันเดิน (เปิดเป็นค่าเริ่มต้น) DM เดินทะลุได้
   for (const [p, q] of wallSegs(items.filter(i => meta(i).wall), viewLevel, dpi))
     out.push(buildWall().points([p, q]).doubleSided(true).blocking(block)
       .metadata({ [NS]: { ours: true, key: `wall${block}` + JSON.stringify([p, q]) } }).build());
@@ -138,7 +138,7 @@ async function render() {
   const range = sm[NS]?.range || 30;
   if (!gm && !smoke) for (const t of mine.filter(t => (meta(t).up?.level ?? 1) === viewLevel))
     out.push(buildLight().position(t.position).attachedTo(t.id).disableAttachmentBehavior(["ROTATION", "VISIBLE"])
-      .sourceRadius(dpi * 0.2).attenuationRadius(dpi * range).lightType("PRIMARY")
+      .sourceRadius(dpi * 0.3).attenuationRadius(dpi * range).lightType("PRIMARY")
       .metadata({ [NS]: { ours: true, key: `light-${t.id}-${range}-${dpi}` } }).build());
   const have = new Set(local.map(i => meta(i).key)), want = new Set(out.map(i => meta(i).key));
   const add = out.filter(i => !have.has(meta(i).key)), drop = local.filter(i => !want.has(meta(i).key)).map(i => i.id);
