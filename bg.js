@@ -194,7 +194,12 @@ const KIND_NAME = { house: "กรอบบ้าน", wall: "กำแพง", 
 const levelName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const isRect = kind => kind === "house" || kind === "hole";
 const icon = name => new URL(`./${name}.svg`, location.href).href;
-let level = 1, drag = null;
+let level = 1, drag = null, snapOn = true;
+// ดูดเข้ามุมช่องของกริด (ตามตำแหน่งกริดของแมพ) ปิดได้ที่แผง
+async function gridSnapper() {
+  const [dpi, o] = await Promise.all([OBR.scene.grid.getDpi(), OBR.scene.grid.snapPosition({ x: 0, y: 0 }, 1, true, false)]);
+  return p => snapOn ? { x: o.x + Math.round((p.x - o.x) / dpi) * dpi, y: o.y + Math.round((p.y - o.y) / dpi) * dpi } : { x: p.x, y: p.y };
+}
 
 const marks = () => OBR.scene.items.getItems(i => meta(i).wall);
 async function nearest(p, filter) {
@@ -274,12 +279,12 @@ async function createTools() {
             drag = null;
             return void OBR.notification.show("เริ่มลากบนกำแพง (เช็กเลขชั้นที่กำลังแก้ด้วย)", "WARNING");
           }
+          const gs = await gridSnapper();
           d.snap = p => {
             if (host) return onSeg(p, host);
             const near = kind === "wall" && closest(p, dpi * 0.25);
             if (near) return onSeg(p, near);
-            const g = dpi / 2;
-            return { x: Math.round(p.x / g) * g, y: Math.round(p.y / g) * g };
+            return gs(p);
           };
           d.start = d.end = d.snap(e.pointerPosition);
           [d.update, d.stop] = await OBR.interaction.startItemInteraction(shape(kind, d.start, d.start));
@@ -329,7 +334,7 @@ async function createTools() {
   }
   // หลายเหลี่ยม: คลิกทีละมุม Enter/ดับเบิลคลิก = เสร็จ, Backspace = ลบมุม, Esc = ยกเลิก
   const polyMode = async (id, kind, label, iconName) => {
-    let pts = [], preview = null, queue = Promise.resolve(), moving = false;
+    let pts = [], preview = null, queue = Promise.resolve(), moving = false, gs = null;
     const run = fn => (queue = queue.then(fn).catch(console.error));
     const curve = (p, closed) => buildCurve().points(p).tension(0).closed(closed).fillOpacity(0)
       .strokeColor(COLORS[kind]).strokeWidth(8).layer("DRAWING").locked(true)
@@ -354,7 +359,8 @@ async function createTools() {
       cursors: [{ cursor: "crosshair" }],
       onToolClick: (_, e) => { run(async () => {
         const dpi = await OBR.scene.grid.getDpi();
-        let p = { x: e.pointerPosition.x, y: e.pointerPosition.y };
+        gs = gs || await gridSnapper();
+        let p = gs(e.pointerPosition);
         const ref = kind === "house" ? pts[0] : pts[pts.length - 1];
         if (pts.length >= (kind === "house" ? 3 : 2) && Math.hypot(p.x - ref.x, p.y - ref.y) < dpi * 0.25) return finish();
         if (kind === "wall") { // ปลายกำแพงดูดเข้าหากำแพงเดิม
@@ -372,14 +378,14 @@ async function createTools() {
       onToolMove: (_, e) => {
         if (!pts.length || moving) return;
         moving = true;
-        run(() => pts.length ? show([...pts, e.pointerPosition]) : null).then(() => { moving = false; });
+        run(() => pts.length ? show([...pts, gs ? gs(e.pointerPosition) : e.pointerPosition]) : null).then(() => { moving = false; });
       },
       onKeyDown: (_, e) => {
         if (e.key === "Enter") run(finish);
         if (e.key === "Escape") run(reset);
         if (e.key === "Backspace") run(async () => { pts.pop(); if (pts.length) await show([...pts]); else await reset(); });
       },
-      onDeactivate: () => { run(reset); } });
+      onDeactivate: () => { gs = null; run(reset); } });
   };
   await polyMode("poly", "house", "กรอบบ้านหลายเหลี่ยม (คลิกทีละมุม)", "poly");
   await polyMode("polywall", "wall", "กำแพงหลายเหลี่ยม (คลิกทีละมุม)", "polywall");
@@ -443,8 +449,11 @@ OBR.onReady(() => {
   OBR.player.getRole().then(async r => {
     if (r === "GM" && !(await OBR.scene.fog.getFilled())) OBR.notification.show("ความมืดยังปิดอยู่ เปิดได้ที่แผง House Floors", "WARNING");
   });
+  const readSnap = m => { snapOn = m[NS + "/snap"] !== false; };
+  OBR.player.getMetadata().then(readSnap);
+  OBR.player.onChange(p => readSnap(p.metadata));
   OBR.tool.onToolChange(() => hud().catch(console.error));
   OBR.player.setMetadata({ [NS + "/level"]: 1 });
-  OBR.player.getRole().then(r => { if (r === "GM") OBR.notification.show("House Floors 1.9 พร้อมใช้งาน"); });
+  OBR.player.getRole().then(r => { if (r === "GM") OBR.notification.show("House Floors 2.0 พร้อมใช้งาน"); });
   createTools().catch(e => OBR.notification.show("House Floors: " + e.message, "ERROR"));
 });

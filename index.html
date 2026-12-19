@@ -60,14 +60,14 @@ OBR.onReady(async () => {
       const mode = ((await OBR.tool.getActiveToolMode()) || "").split("/").pop();
       const all = await OBR.scene.items.getItems(i => meta(i).wall || meta(i).to);
       const n = k => all.filter(i => meta(i).wall === k && (k === "house" || meta(i).level === lv)).length;
-      app.innerHTML = `<b>${floorName(lv)}</b> · โหมด: ${names[mode] || "—"} · กรอบบ้าน ${n("house")} กำแพง ${n("wall")} ประตู ${n("door")} หน้าต่าง ${n("window")}`;
+      app.innerHTML = `<b>${floorName(lv)}</b> · โหมด: ${names[mode] || "—"} · ดูดเข้าช่อง: ${pm[NS + "/snap"] === false ? "ปิด" : "เปิด"} · กรอบบ้าน ${n("house")} กำแพง ${n("wall")} ประตู ${n("door")} หน้าต่าง ${n("window")}`;
     };
     await draw();
     OBR.player.onChange(draw); OBR.tool.onToolModeChange(draw); OBR.scene.items.onChange(draw);
     return;
   }
   app.textContent = "";
-  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 1.9" }));
+  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 2.0" }));
   if (q.get("token")) {
     document.body.className = "stairs";
     const levels = q.get("levels").split(",");
@@ -117,7 +117,7 @@ OBR.onReady(async () => {
   app.append(button("ตรวจระบบ", async () => {
     const [fogOn, pm, local] = await Promise.all([OBR.scene.fog.getFilled(), OBR.player.getMetadata(), OBR.scene.local.getItems()]);
     const count = {}; local.forEach(i => { count[i.type] = (count[i.type] || 0) + 1; });
-    report.textContent = JSON.stringify({ รุ่น: "1.9", หมอกเปิด: fogOn, ของบนเครื่องนี้: count, สถานะ: pm[NS + "/debug"] || "ยังไม่มี (ลองขยับของบนแมพ)" }, null, 1);
+    report.textContent = JSON.stringify({ รุ่น: "2.0", หมอกเปิด: fogOn, ของบนเครื่องนี้: count, สถานะ: pm[NS + "/debug"] || "ยังไม่มี (ลองขยับของบนแมพ)" }, null, 1);
   }), button("ทดสอบหมอก (10 วินาที)", async () => {
     // วางแสงกับกำแพงทดสอบกลางจอ ไม่เกี่ยวกับตรรกะของ extension
     await OBR.scene.fog.setFilled(true);
@@ -129,6 +129,31 @@ OBR.onReady(async () => {
     OBR.notification.show("ควรเห็นวงสว่างกลางจอ มีเงาหลังเส้นกำแพงทางขวา และที่อื่นมืด");
     setTimeout(() => OBR.scene.local.deleteItems([light.id, wall.id]), 10000);
   }), report, document.createElement("hr"));
+  const snapBtn = button("", async () => {
+    const on = (await OBR.player.getMetadata())[NS + "/snap"] === false;
+    await OBR.player.setMetadata({ [NS + "/snap"]: on });
+    snapBtn.textContent = on ? "ลากดูดเข้าช่อง: เปิด" : "ลากดูดเข้าช่อง: ปิด (อิสระ)";
+  });
+  snapBtn.textContent = (await OBR.player.getMetadata())[NS + "/snap"] === false ? "ลากดูดเข้าช่อง: ปิด (อิสระ)" : "ลากดูดเข้าช่อง: เปิด";
+  const danger = (label, fn) => {
+    const b = button(label, async () => {
+      if (b.dataset.armed) { delete b.dataset.armed; b.textContent = label; return fn(); }
+      b.dataset.armed = "1"; b.textContent = "แน่ใจไหม? กดอีกครั้งเพื่อลบ";
+      setTimeout(() => { delete b.dataset.armed; b.textContent = label; }, 4000);
+    });
+    return b;
+  };
+  const wipe = async pred => {
+    const ids = (await OBR.scene.items.getItems(pred)).map(i => i.id);
+    await OBR.scene.items.deleteItems(ids);
+    OBR.notification.show(`ลบแล้ว ${ids.length} รายการ`);
+  };
+  const lvNow = async () => (await OBR.player.getMetadata())[NS + "/level"] ?? 1;
+  app.append(snapBtn, document.createElement("hr"), "ลบของ House Floors", document.createElement("br"),
+    danger("ลบกำแพง/ประตู/หน้าต่าง/รู ของชั้นที่แก้อยู่", async () => { const lv = await lvNow(); await wipe(i => meta(i).wall && meta(i).wall !== "house" && meta(i).level === lv); }),
+    danger("ลบกรอบบ้านทั้งหมด", () => wipe(i => meta(i).wall === "house")),
+    danger("ลบทุกอย่าง (กรอบ กำแพง บันไดทุกชั้น)", () => wipe(i => meta(i).wall || meta(i).to)),
+    document.createElement("hr"));
   const range = Object.assign(document.createElement("input"), { type: "number", value: (await OBR.scene.getMetadata())[NS]?.range || 30 });
   range.style.width = "60px";
   range.onchange = async () => OBR.scene.setMetadata({ [NS]: { ...(await OBR.scene.getMetadata())[NS], range: Number(range.value) } });
