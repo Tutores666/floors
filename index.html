@@ -1,17 +1,21 @@
 <!doctype html><html lang="th"><meta charset="utf-8">
 <style>
 body{margin:0;padding:12px;font:14px system-ui,sans-serif;background:#1f2430;color:#eef}
-button,select{font:inherit;padding:8px;margin:3px;border:1px solid #667;border-radius:4px;background:#2d3446;color:inherit;cursor:pointer}
+button,select,input{font:inherit;padding:7px 8px;margin:3px;border:1px solid #667;border-radius:4px;background:#2d3446;color:inherit;cursor:pointer}
+input{cursor:text}
 body.stairs{padding:0;background:transparent;text-align:center}
 .stairs button{width:64px;height:64px;margin:4px;padding:4px;border-radius:50%;border:2px solid #fff;font-weight:700}
 body.hud{padding:0;background:transparent}
 .hud #app{display:inline-block;padding:8px 12px;border-radius:8px;background:#1f2430ee;border:1px solid #667;font-size:13px}
+h5{margin:12px 0 2px;color:#9ab}
 </style>
 <div id="app">กำลังโหลด…</div>
 <script type="module">
-import OBR, { buildLight, buildWall } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
-const NS = "local.house-floors2", app = document.getElementById("app");
+import OBR, { buildLight, buildWall, buildLine } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+const NS = "local.house-floors2", VERSION = "2.2", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
+const br = () => document.createElement("br");
+const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const button = (text, fn) => {
   const b = document.createElement("button"); b.textContent = text;
   b.onclick = () => fn().catch(e => OBR.notification.show("ผิดพลาด: " + (e.message || JSON.stringify(e)), "ERROR"));
@@ -23,7 +27,7 @@ const selected = async () => {
   return ids;
 };
 const edit = async (ids, fn) => OBR.scene.items.updateItems(ids, list => list.forEach(fn));
-
+const input = (value, width = 60) => Object.assign(document.createElement("input"), { type: "number", value, style: `width:${width}px` });
 function contains(h, p) {
   const pts = h.type === "CURVE" ? h.points.map(v => ({ x: h.position.x + v.x * h.scale.x, y: h.position.y + v.y * h.scale.y }))
     : [[0,0],[1,0],[1,1],[0,1]].map(([x, y]) => ({ x: h.position.x + x * h.width * h.scale.x, y: h.position.y + y * h.height * h.scale.y }));
@@ -34,23 +38,25 @@ function contains(h, p) {
   }
   return inside;
 }
-const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
-// ขึ้นชั้น: เก็บรูปเดิมไว้แล้วทำตัวจริงให้โปร่งใส / ลงชั้น: คืนรูปเดิม
-// ชั้น 1 = รูปโทเคนปกติ / ชั้นอื่น = ตัวจริงโปร่งใส แล้วเก็บรูปเดิมไว้
-function setFloor(item, house, level) {
+// ชั้น 1 = โทเคนปกติ / ชั้นอื่น = ตัวจริงโปร่งใส แล้วเก็บรูปเดิมไว้ให้คนชั้นเดียวกันเห็นสำเนา
+function setFloor(item, house, lv) {
   const { up, ...rest } = meta(item);
-  if (level === 1) {
-    if (up) { item.image = up.image; item.text = up.text; item.metadata[NS] = rest; }
-    return;
-  }
+  if (lv === 1) { if (up) { item.image = up.image; item.text = up.text; item.metadata[NS] = rest; } return; }
   const saved = up || { image: { ...item.image }, text: JSON.parse(JSON.stringify(item.text)) };
-  item.metadata[NS] = { ...rest, up: { ...saved, house, level } };
+  item.metadata[NS] = { ...rest, up: { ...saved, house, level: lv } };
   item.image = { ...saved.image, url: new URL("./clear.png", location.href).href, mime: "image/png" };
   item.text.plainText = ""; item.text.richText = [];
 }
+const fail = (name, e) => app.append(Object.assign(document.createElement("div"),
+  { textContent: `⚠ ${name}: ${e?.message || JSON.stringify(e)}`, style: "color:#ff9b9b;font-size:12px;margin:4px 0" }));
+window.addEventListener("unhandledrejection", e => fail("ผิดพลาด", e.reason));
+window.addEventListener("error", e => fail("ผิดพลาด", e.error || { message: e.message }));
+const part = async (name, fn) => { try { await fn(); } catch (e) { fail(name, e); } };
 
 OBR.onReady(async () => {
   const q = new URLSearchParams(location.search);
+
+  // แถบบอกชั้น/โหมด
   if (q.get("hud")) {
     document.body.className = "hud";
     const names = { house: "ลากกรอบบ้าน", poly: "กรอบบ้านหลายเหลี่ยม", wall: "กำแพง", polywall: "กำแพงหลายเหลี่ยม", window: "หน้าต่าง",
@@ -66,150 +72,204 @@ OBR.onReady(async () => {
     OBR.player.onChange(draw); OBR.tool.onToolModeChange(draw); OBR.scene.items.onChange(draw);
     return;
   }
-  app.textContent = "";
-  if (!q.get("token")) app.append(Object.assign(document.createElement("div"), { textContent: "House Floors 2.0" }));
+
+  // ไอคอนเหนือโทเคน: บันได / ประตู
   if (q.get("token")) {
     document.body.className = "stairs";
-    const levels = q.get("levels").split(",");
+    const tags = q.get("levels").split(",");
     q.get("stairs").split(",").forEach((id, k) => {
-      if (levels[k] === "open" || levels[k] === "close") {
-        app.append(button(levels[k] === "open" ? "เปิด🚪" : "ปิด🚪", () => edit([id], i => {
-          i.metadata[NS] = { ...meta(i), open: !meta(i).open }; i.style.strokeDash = meta(i).open ? [20, 20] : [];
-        })));
+      const tag = tags[k];
+      if (tag === "open" || tag === "close") {
+        app.append(button(tag === "open" ? "เปิด🚪" : "ปิด🚪", () => edit([id], i => { i.metadata[NS] = { ...meta(i), open: !meta(i).open }; })));
         return;
       }
-      const item = Number(levels[k]);
       const go = button("", async () => {
         const [stair] = await OBR.scene.items.getItems([id]);
         const to = meta(stair).to;
         await edit([q.get("token")], i => { setFloor(i, to.house, to.level); i.position = { x: to.x, y: to.y }; });
       });
-      go.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h5v-5h5v-5h5V6h3"/></svg><br>${item < 0 ? "B" + -item : item + "F"}`;
-      go.title = "ไป" + floorName(item);
+      go.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h5v-5h5v-5h5V6h3"/></svg><br>${Number(tag) < 0 ? "B" + -tag : tag + "F"}`;
+      go.title = "ไป" + floorName(Number(tag));
       app.append(go);
     });
     return;
   }
+
+  app.textContent = "";
+  app.append(Object.assign(document.createElement("div"), { textContent: "House Floors " + VERSION }));
+
+  // ผู้เล่น
   if (await OBR.player.getRole() !== "GM") {
-    const look = async () => !!(await OBR.player.getMetadata())[NS]?.look;
-    const toggle = button("", async () => {
-      const on = !(await look());
-      await OBR.player.setMetadata({ [NS]: { look: on } });
-      toggle.textContent = on ? "ปิดมองลงรู" : "เปิดมองลงรู";
+    await part("ปุ่มผู้เล่น", async () => {
+      const look = async () => !!(await OBR.player.getMetadata())[NS]?.look;
+      const toggle = button("", async () => {
+        const on = !(await look());
+        await OBR.player.setMetadata({ [NS]: { ...((await OBR.player.getMetadata())[NS] || {}), look: on } });
+        toggle.textContent = on ? "ปิดมองลงรู" : "เปิดมองลงรู";
+      });
+      toggle.textContent = await look() ? "ปิดมองลงรู" : "เปิดมองลงรู";
+      app.append("ขึ้น/ลง: เดินไปที่บันได ไอคอนจะเด้งเหนือโทเคน", br(), toggle);
     });
-    toggle.textContent = await look() ? "ปิดมองลงรู" : "เปิดมองลงรู";
-    app.append("เดินไปที่บันไดเพื่อขึ้น/ลง", document.createElement("br"), toggle);
     return;
   }
-  const setPreview = async id => OBR.player.setMetadata({ [NS]: { preview: id } });
-  const smokeOn = async () => !!(await OBR.scene.getMetadata())[NS]?.smoke;
-  const mode = button("", async () => {
-    const on = !(await smokeOn());
-    await OBR.scene.setMetadata({ [NS]: { ...(await OBR.scene.getMetadata())[NS], smoke: on } });
-    mode.textContent = on ? "ความมืด: Smoke" : "ความมืด: House Floors";
-  });
-  mode.textContent = await smokeOn() ? "ความมืด: Smoke" : "ความมืด: House Floors";
-  app.append(mode, document.createElement("br"),
-    button("ดูมุมมองโทเคนที่เลือก", async () => setPreview((await selected())[0])),
-    button("กลับเป็นมุมมอง DM", async () => setPreview(null)), document.createElement("hr"));
-  const report = document.createElement("pre");
-  report.style.cssText = "white-space:pre-wrap;font-size:12px;background:#111;padding:6px;border-radius:4px";
-  app.append(button("ตรวจระบบ", async () => {
-    const [fogOn, pm, local] = await Promise.all([OBR.scene.fog.getFilled(), OBR.player.getMetadata(), OBR.scene.local.getItems()]);
-    const count = {}; local.forEach(i => { count[i.type] = (count[i.type] || 0) + 1; });
-    report.textContent = JSON.stringify({ รุ่น: "2.0", หมอกเปิด: fogOn, ของบนเครื่องนี้: count, สถานะ: pm[NS + "/debug"] || "ยังไม่มี (ลองขยับของบนแมพ)" }, null, 1);
-  }), button("ทดสอบหมอก (10 วินาที)", async () => {
-    // วางแสงกับกำแพงทดสอบกลางจอ ไม่เกี่ยวกับตรรกะของ extension
-    await OBR.scene.fog.setFilled(true);
-    const dpi = await OBR.scene.grid.getDpi();
-    const c = await OBR.viewport.inverseTransformPoint({ x: (await OBR.viewport.getWidth()) / 2, y: (await OBR.viewport.getHeight()) / 2 });
-    const light = buildLight().position(c).attenuationRadius(dpi * 6).sourceRadius(dpi * 0.2).metadata({ [NS]: { test: true } }).build();
-    const wall = buildWall().points([{ x: c.x + dpi * 2, y: c.y - dpi * 2 }, { x: c.x + dpi * 2, y: c.y + dpi * 2 }]).metadata({ [NS]: { test: true } }).build();
-    await OBR.scene.local.addItems([light, wall]);
-    OBR.notification.show("ควรเห็นวงสว่างกลางจอ มีเงาหลังเส้นกำแพงทางขวา และที่อื่นมืด");
-    setTimeout(() => OBR.scene.local.deleteItems([light.id, wall.id]), 10000);
-  }), report, document.createElement("hr"));
-  const snapBtn = button("", async () => {
-    const on = (await OBR.player.getMetadata())[NS + "/snap"] === false;
-    await OBR.player.setMetadata({ [NS + "/snap"]: on });
-    snapBtn.textContent = on ? "ลากดูดเข้าช่อง: เปิด" : "ลากดูดเข้าช่อง: ปิด (อิสระ)";
-  });
-  snapBtn.textContent = (await OBR.player.getMetadata())[NS + "/snap"] === false ? "ลากดูดเข้าช่อง: ปิด (อิสระ)" : "ลากดูดเข้าช่อง: เปิด";
-  const danger = (label, fn) => {
-    const b = button(label, async () => {
-      if (b.dataset.armed) { delete b.dataset.armed; b.textContent = label; return fn(); }
-      b.dataset.armed = "1"; b.textContent = "แน่ใจไหม? กดอีกครั้งเพื่อลบ";
-      setTimeout(() => { delete b.dataset.armed; b.textContent = label; }, 4000);
+
+  // DM
+  await part("มุมมองและโหมดความมืด", async () => {
+    const smokeOn = async () => !!(await OBR.scene.getMetadata())[NS]?.smoke;
+    const mode = button("", async () => {
+      const on = !(await smokeOn());
+      await OBR.scene.setMetadata({ [NS]: { ...((await OBR.scene.getMetadata())[NS] || {}), smoke: on } });
+      mode.textContent = on ? "ความมืด: Smoke" : "ความมืด: House Floors";
     });
-    return b;
-  };
-  const wipe = async pred => {
-    const ids = (await OBR.scene.items.getItems(pred)).map(i => i.id);
-    await OBR.scene.items.deleteItems(ids);
-    OBR.notification.show(`ลบแล้ว ${ids.length} รายการ`);
-  };
-  const lvNow = async () => (await OBR.player.getMetadata())[NS + "/level"] ?? 1;
-  app.append(snapBtn, document.createElement("hr"), "ลบของ House Floors", document.createElement("br"),
-    danger("ลบกำแพง/ประตู/หน้าต่าง/รู ของชั้นที่แก้อยู่", async () => { const lv = await lvNow(); await wipe(i => meta(i).wall && meta(i).wall !== "house" && meta(i).level === lv); }),
-    danger("ลบกรอบบ้านทั้งหมด", () => wipe(i => meta(i).wall === "house")),
-    danger("ลบทุกอย่าง (กรอบ กำแพง บันไดทุกชั้น)", () => wipe(i => meta(i).wall || meta(i).to)),
-    document.createElement("hr"));
-  const range = Object.assign(document.createElement("input"), { type: "number", value: (await OBR.scene.getMetadata())[NS]?.range || 30 });
-  range.style.width = "60px";
-  range.onchange = async () => OBR.scene.setMetadata({ [NS]: { ...(await OBR.scene.getMetadata())[NS], range: Number(range.value) } });
-  const blockOn = async () => (await OBR.scene.getMetadata())[NS]?.block !== false;
-  const blockBtn = button("", async () => {
-    const on = await blockOn();
-    await OBR.scene.setMetadata({ [NS]: { ...((await OBR.scene.getMetadata())[NS] || {}), block: !on } });
-    blockBtn.textContent = !on ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
+    mode.textContent = await smokeOn() ? "ความมืด: Smoke" : "ความมืด: House Floors";
+    const setPreview = async id => OBR.player.setMetadata({ [NS]: { ...((await OBR.player.getMetadata())[NS] || {}), preview: id } });
+    app.append(mode, br(), button("ดูมุมมองโทเคนที่เลือก", async () => setPreview((await selected())[0])),
+      button("กลับเป็นมุมมอง DM", async () => setPreview(null)));
   });
-  blockBtn.textContent = (await blockOn()) ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
-  app.append(blockBtn, document.createElement("br"));
-  const fog = button("", async () => {
-    await OBR.scene.fog.setFilled(!(await OBR.scene.fog.getFilled()));
+
+  await part("ตรวจระบบ", async () => {
+    const report = Object.assign(document.createElement("pre"), { style: "white-space:pre-wrap;font-size:12px;background:#111;padding:6px;border-radius:4px" });
+    app.append(h5("ตรวจระบบ"), button("ตรวจระบบ", async () => {
+      const [fogOn, pm, local] = await Promise.all([OBR.scene.fog.getFilled(), OBR.player.getMetadata(), OBR.scene.local.getItems()]);
+      const count = {}; local.forEach(i => { count[i.type] = (count[i.type] || 0) + 1; });
+      report.textContent = JSON.stringify({ รุ่น: VERSION, หมอกเปิด: fogOn, ของบนเครื่องนี้: count, สถานะ: pm[NS + "/debug"] || "ยังไม่มี" }, null, 1);
+    }), button("ทดสอบหมอก (10 วินาที)", async () => {
+      await OBR.scene.fog.setFilled(true);
+      const dpi = await OBR.scene.grid.getDpi();
+      const c = await OBR.viewport.inverseTransformPoint({ x: (await OBR.viewport.getWidth()) / 2, y: (await OBR.viewport.getHeight()) / 2 });
+      const light = buildLight().position(c).attenuationRadius(dpi * 6).sourceRadius(dpi * 0.2).build();
+      const wall = buildWall().points([{ x: c.x + dpi * 2, y: c.y - dpi * 2 }, { x: c.x + dpi * 2, y: c.y + dpi * 2 }]).build();
+      await OBR.scene.local.addItems([light, wall]);
+      OBR.notification.show("ควรเห็นวงสว่างกลางจอ มีเงาหลังเส้นกำแพงทางขวา และที่อื่นมืด");
+      setTimeout(() => OBR.scene.local.deleteItems([light.id, wall.id]), 10000);
+    }), report);
   });
-  const showFog = on => fog.textContent = on ? "ความมืด: เปิดอยู่ (กดเพื่อปิด)" : "ความมืด: ปิดอยู่ (กดเพื่อเปิด)";
-  showFog(await OBR.scene.fog.getFilled());
-  OBR.scene.fog.onChange(f => showFog(f.filled));
-  app.append("ระยะมอง (ช่อง) ", range, fog, document.createElement("br"),
-    document.createElement("hr"));
-  const num = Object.assign(document.createElement("input"), { type: "number", value: 2 });
-  num.style.width = "60px";
-  const goal = Object.assign(document.createElement("input"), { type: "number", value: 2 });
-  goal.style.width = "60px";
-  app.append("ส่งโทเคนที่เลือกไปชั้น ", goal, button("ส่ง", async () => {
-    const level = Number(goal.value), ids = await selected();
-    if (!Number.isInteger(level) || level === 0) throw new Error("ใส่เลขชั้น เช่น 1, 2 หรือ -1");
-    const all = await OBR.scene.items.getItems();
-    const [token] = all.filter(i => ids.includes(i.id) && i.layer === "CHARACTER" && i.type === "IMAGE");
-    if (!token) throw new Error("เลือกโทเคนก่อน");
-    let house = meta(token).up?.house;
-    if (level !== 1) {
-      const houses = all.filter(i => meta(i).wall === "house");
-      house = house || houses.find(h => contains(h, token.position))?.id;
-      if (!house) throw new Error("โทเคนไม่ได้อยู่ในกรอบบ้าน");
-      const outline = houses.find(h => h.id === house);
-      let found = false;
-      for (const f of all.filter(i => meta(i).floor === level))
-        if (contains(outline, (await OBR.scene.items.getItemBounds([f.id])).center)) found = true;
-      if (!found) throw new Error(`บ้านนี้ยังไม่ได้ตั้งรูป${floorName(level)}`);
-    }
-    await edit([token.id], i => setFloor(i, house, level));
-  }), document.createElement("br"));
-  app.append("ชั้นของรูป (ติดลบ = ใต้ดิน) ", num,
-    button("ตั้งรูปที่เลือกเป็นชั้นนี้", async () => {
-      const l = Number(num.value);
-      if (!Number.isInteger(l) || l === 0 || l === 1) throw new Error("ใส่ 2, 3, ... หรือ -1, -2, ... (ชั้น 1 คือแมพเมือง)");
-      await edit(await selected(), i => { i.metadata[NS] = { floor: l }; i.visible = false; i.locked = true; });
-    }),
-    button("พาโทเคนที่เลือกกลับชั้น 1", async () => edit(await selected(), i => setFloor(i, null, 1))),
-    button("ล้างค่าที่เลือก", async () => edit(await selected(), i => { delete i.metadata[NS]; i.visible = true; i.locked = false; })));
-  app.append(document.createElement("hr"), "ผนัง หน้าต่าง ประตู: เลือกเครื่องมือ House Floors ที่แถบเครื่องมือของ Owlbear", document.createElement("br"));
-  const sel = document.createElement("select");
-  for (const p of await OBR.party.getPlayers()) sel.add(new Option(p.name, p.id));
-  app.append(document.createElement("hr"), sel, button("มอบโทเคนให้", async () => {
-    if (!sel.value) throw new Error("ยังไม่มีผู้เล่นในห้อง");
-    await edit(await selected(), i => { i.metadata[NS] = { ...meta(i), owner: sel.value }; });
-  }));
+
+  await part("ทดสอบ API", async () => {
+    const out = Object.assign(document.createElement("pre"), { style: "white-space:pre-wrap;font-size:12px;background:#111;padding:6px;border-radius:4px" });
+    const checks = [
+      ["ตัวทำงานเบื้องหลังของ extension ทำงานอยู่", async () => {
+        const d = (await OBR.player.getMetadata())[NS + "/debug"];
+        if (!d) throw new Error("ยังไม่มีสถานะ (รีเฟรชห้องแล้วลองใหม่)");
+        if (d.error) throw new Error("ล่าสุดมีข้อผิดพลาด: " + d.error);
+      }],
+      ["วาดเส้นบนเครื่อง เลเยอร์ CONTROL", async () => {
+        const l = buildLine().startPosition({ x: 0, y: 0 }).endPosition({ x: 10, y: 10 }).layer("CONTROL").build();
+        await OBR.scene.local.addItems([l]);
+        const found = await OBR.scene.local.getItems([l.id]);
+        await OBR.scene.local.deleteItems([l.id]);
+        if (!found.length) throw new Error("เพิ่มแล้วไม่พบ");
+      }],
+      ["สร้างกำแพงหมอก (Wall) บนเครื่อง", async () => {
+        const w = buildWall().points([{ x: 0, y: 0 }, { x: 10, y: 0 }]).build();
+        await OBR.scene.local.addItems([w]); await OBR.scene.local.deleteItems([w.id]);
+      }],
+      ["สร้างแสงหมอก (Light) บนเครื่อง", async () => {
+        const l = buildLight().position({ x: 0, y: 0 }).build();
+        await OBR.scene.local.addItems([l]); await OBR.scene.local.deleteItems([l.id]);
+      }],
+      ["เพิ่ม/ลบของที่ทุกคนเห็นในฉาก", async () => {
+        const l = buildLine().startPosition({ x: 0, y: 0 }).endPosition({ x: 1, y: 1 }).visible(false).build();
+        await OBR.scene.items.addItems([l]); await OBR.scene.items.deleteItems([l.id]);
+      }],
+      ["ดูดเข้ากริด", async () => { await OBR.scene.grid.snapPosition({ x: 1, y: 1 }, 1, true, false); }],
+      ["แปลงพิกัดกล้อง (ใช้วางไอคอนบันได)", async () => { await OBR.viewport.transformPoint({ x: 0, y: 0 }); }],
+      ["เครื่องมือ House Floors ถูกลงทะเบียน", async () => { await OBR.tool.getActiveTool(); }],
+      ["อ่านและตั้งค่าหมอก", async () => { await OBR.scene.fog.setFilled(await OBR.scene.fog.getFilled()); }],
+      ["อ่านรายชื่อผู้เล่นในห้อง", async () => {
+        const n = (await OBR.party.getPlayers()).length;
+        if (!n) throw new Error("ยังไม่มีผู้เล่นคนอื่นในห้อง (ปกติถ้ายังไม่เชิญ)");
+      }],
+    ];
+    app.append(h5("ทดสอบ API ในห้องนี้"), button("ทดสอบทั้งระบบ", async () => {
+      out.textContent = "กำลังทดสอบ…";
+      const lines = [];
+      for (const [name, fn] of checks) {
+        try { await fn(); lines.push("✓ " + name); } catch (e) { lines.push("✗ " + name + " — " + (e?.message || JSON.stringify(e))); }
+      }
+      out.textContent = lines.join("\n");
+    }), out);
+  });
+
+  await part("ดูดเข้าช่องและปุ่มลบ", async () => {
+    const snapBtn = button("", async () => {
+      const on = (await OBR.player.getMetadata())[NS + "/snap"] === false;
+      await OBR.player.setMetadata({ [NS + "/snap"]: on });
+      snapBtn.textContent = on ? "ลากดูดเข้าช่อง: เปิด" : "ลากดูดเข้าช่อง: ปิด (อิสระ)";
+    });
+    snapBtn.textContent = (await OBR.player.getMetadata())[NS + "/snap"] === false ? "ลากดูดเข้าช่อง: ปิด (อิสระ)" : "ลากดูดเข้าช่อง: เปิด";
+    const danger = (label, fn) => {
+      const b = button(label, async () => {
+        if (b.dataset.armed) { delete b.dataset.armed; b.textContent = label; return fn(); }
+        b.dataset.armed = "1"; b.textContent = "แน่ใจไหม? กดอีกครั้งเพื่อลบ";
+        setTimeout(() => { delete b.dataset.armed; b.textContent = label; }, 4000);
+      });
+      return b;
+    };
+    const wipe = async pred => {
+      const ids = (await OBR.scene.items.getItems(pred)).map(i => i.id);
+      await OBR.scene.items.deleteItems(ids);
+      OBR.notification.show(`ลบแล้ว ${ids.length} รายการ`);
+    };
+    const lvNow = async () => (await OBR.player.getMetadata())[NS + "/level"] ?? 1;
+    app.append(h5("วาด/ลบ"), snapBtn, br(),
+      danger("ลบกำแพง/ประตู/หน้าต่าง/รู ของชั้นที่แก้อยู่", async () => { const lv = await lvNow(); await wipe(i => meta(i).wall && meta(i).wall !== "house" && meta(i).level === lv); }),
+      danger("ลบกรอบบ้านทั้งหมด", () => wipe(i => meta(i).wall === "house")),
+      danger("ลบทุกอย่าง (กรอบ กำแพง บันไดทุกชั้น)", () => wipe(i => meta(i).wall || meta(i).to)));
+  });
+
+  await part("หมอกและกำแพงกันเดิน", async () => {
+    const blockOn = async () => (await OBR.scene.getMetadata())[NS]?.block !== false;
+    const blockBtn = button("", async () => {
+      const on = await blockOn();
+      await OBR.scene.setMetadata({ [NS]: { ...((await OBR.scene.getMetadata())[NS] || {}), block: !on } });
+      blockBtn.textContent = !on ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
+    });
+    blockBtn.textContent = (await blockOn()) ? "กำแพงกันเดิน: เปิด" : "กำแพงกันเดิน: ปิด";
+    const fog = button("", async () => { await OBR.scene.fog.setFilled(!(await OBR.scene.fog.getFilled())); });
+    const showFog = on => fog.textContent = on ? "ความมืด: เปิดอยู่ (กดเพื่อปิด)" : "ความมืด: ปิดอยู่ (กดเพื่อเปิด)";
+    showFog(await OBR.scene.fog.getFilled());
+    OBR.scene.fog.onChange(f => showFog(f.filled));
+    const range = input((await OBR.scene.getMetadata())[NS]?.range || 30);
+    range.onchange = async () => OBR.scene.setMetadata({ [NS]: { ...((await OBR.scene.getMetadata())[NS] || {}), range: Number(range.value) } });
+    app.append(h5("หมอก"), blockBtn, br(), "ระยะมอง (ช่อง) ", range, br(), fog);
+  });
+
+  await part("ชั้นและเจ้าของโทเคน", async () => {
+    const goal = input(2), num = input(2);
+    app.append(h5("ชั้น"), "ส่งโทเคนที่เลือกไปชั้น ", goal, button("ส่ง", async () => {
+      const lv = Number(goal.value), ids = await selected();
+      if (!Number.isInteger(lv) || lv === 0) throw new Error("ใส่เลขชั้น เช่น 1, 2 หรือ -1");
+      const all = await OBR.scene.items.getItems();
+      const [token] = all.filter(i => ids.includes(i.id) && i.layer === "CHARACTER" && i.type === "IMAGE");
+      if (!token) throw new Error("เลือกโทเคนก่อน");
+      let house = meta(token).up?.house;
+      if (lv !== 1) {
+        const houses = all.filter(i => meta(i).wall === "house");
+        house = house || houses.find(h => contains(h, token.position))?.id;
+        if (!house) throw new Error("โทเคนไม่ได้อยู่ในกรอบบ้าน");
+        const outline = houses.find(h => h.id === house);
+        let found = false;
+        for (const f of all.filter(i => meta(i).floor === lv))
+          if (contains(outline, (await OBR.scene.items.getItemBounds([f.id])).center)) found = true;
+        if (!found) throw new Error(`บ้านนี้ยังไม่ได้ตั้งรูป${floorName(lv)}`);
+      }
+      await edit([token.id], i => setFloor(i, house, lv));
+    }), br(), "ชั้นของรูป (ติดลบ = ใต้ดิน) ", num, button("ตั้งรูปที่เลือกเป็นชั้นนี้", async () => {
+      const lv = Number(num.value);
+      if (!Number.isInteger(lv) || lv === 0 || lv === 1) throw new Error("ใส่ 2, 3, ... หรือ -1, -2, ... (ชั้น 1 คือแมพเมือง)");
+      await edit(await selected(), i => { i.metadata[NS] = { floor: lv }; i.visible = false; i.locked = true; });
+    }), button("พาโทเคนที่เลือกกลับชั้น 1", async () => edit(await selected(), i => setFloor(i, null, 1))),
+    button("ล้างค่ารูปชั้นที่เลือก", async () => edit(await selected(), i => { delete i.metadata[NS]; i.visible = true; i.locked = false; })));
+
+    const sel = document.createElement("select");
+    for (const p of await OBR.party.getPlayers()) sel.add(new Option(p.name, p.id));
+    app.append(h5("เจ้าของโทเคน"), sel, button("มอบโทเคนให้", async () => {
+      if (!sel.value) throw new Error("ยังไม่มีผู้เล่นในห้อง");
+      await edit(await selected(), i => { i.metadata[NS] = { ...meta(i), owner: sel.value }; });
+    }));
+  });
 });
+function h5(t) { return Object.assign(document.createElement("h5"), { textContent: t }); }
 </script>
+</html>
