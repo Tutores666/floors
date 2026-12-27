@@ -12,7 +12,7 @@ h5{margin:12px 0 2px;color:#9ab}
 <div id="app">กำลังโหลด…</div>
 <script type="module">
 import OBR, { buildLight, buildWall, buildLine } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
-const NS = "local.house-floors2", VERSION = "2.2", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "2.5", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const br = () => document.createElement("br");
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
@@ -28,15 +28,30 @@ const selected = async () => {
 };
 const edit = async (ids, fn) => OBR.scene.items.updateItems(ids, list => list.forEach(fn));
 const input = (value, width = 60) => Object.assign(document.createElement("input"), { type: "number", value, style: `width:${width}px` });
-function contains(h, p) {
-  const pts = h.type === "CURVE" ? h.points.map(v => ({ x: h.position.x + v.x * h.scale.x, y: h.position.y + v.y * h.scale.y }))
+function housePts(h) {
+  return h.type === "CURVE" ? h.points.map(v => ({ x: h.position.x + v.x * h.scale.x, y: h.position.y + v.y * h.scale.y }))
     : [[0,0],[1,0],[1,1],[0,1]].map(([x, y]) => ({ x: h.position.x + x * h.width * h.scale.x, y: h.position.y + y * h.height * h.scale.y }));
+}
+function polyHas(pts, p) {
   let inside = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const a = pts[i], b = pts[j];
     if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x-a.x)*(p.y-a.y)/(b.y-a.y) + a.x) inside = !inside;
   }
   return inside;
+}
+const contains = (h, p) => polyHas(housePts(h), p);
+// รูปชั้นซ้อนกับกรอบบ้านหลังไหนมากที่สุด
+function bestHouse(b, houses) {
+  let best = null, bestScore = 0;
+  for (const h of houses) {
+    const pts = housePts(h), xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+    const w = Math.min(b.max.x, Math.max(...xs)) - Math.max(b.min.x, Math.min(...xs));
+    const t = Math.min(b.max.y, Math.max(...ys)) - Math.max(b.min.y, Math.min(...ys));
+    const score = (w > 0 && t > 0 ? w * t : 0) + (polyHas(pts, b.center) ? 1e12 : 0);
+    if (score > bestScore) { best = h; bestScore = score; }
+  }
+  return best;
 }
 // ชั้น 1 = โทเคนปกติ / ชั้นอื่น = ตัวจริงโปร่งใส แล้วเก็บรูปเดิมไว้ให้คนชั้นเดียวกันเห็นสำเนา
 function setFloor(item, house, lv) {
@@ -232,7 +247,14 @@ OBR.onReady(async () => {
     OBR.scene.fog.onChange(f => showFog(f.filled));
     const range = input((await OBR.scene.getMetadata())[NS]?.range || 30);
     range.onchange = async () => OBR.scene.setMetadata({ [NS]: { ...((await OBR.scene.getMetadata())[NS] || {}), range: Number(range.value) } });
-    app.append(h5("หมอก"), blockBtn, br(), "ระยะมอง (ช่อง) ", range, br(), fog);
+    const outsideOn = async () => (await OBR.scene.getMetadata())[NS]?.outside === "roof";
+    const outsideBtn = button("", async () => {
+      const on = !(await outsideOn());
+      await OBR.scene.setMetadata({ [NS]: { ...((await OBR.scene.getMetadata())[NS] || {}), outside: on ? "roof" : "block" } });
+      outsideBtn.textContent = on ? "อยู่นอกบ้าน: เห็นหลังคา+หลังบ้าน" : "อยู่นอกบ้าน: บ้านบังแมพ";
+    });
+    outsideBtn.textContent = (await outsideOn()) ? "อยู่นอกบ้าน: เห็นหลังคา+หลังบ้าน" : "อยู่นอกบ้าน: บ้านบังแมพ";
+    app.append(h5("หมอก"), outsideBtn, br(), blockBtn, br(), "ระยะมอง (ช่อง) ", range, br(), fog);
   });
 
   await part("ชั้นและเจ้าของโทเคน", async () => {
@@ -248,18 +270,24 @@ OBR.onReady(async () => {
         const houses = all.filter(i => meta(i).wall === "house");
         house = house || houses.find(h => contains(h, token.position))?.id;
         if (!house) throw new Error("โทเคนไม่ได้อยู่ในกรอบบ้าน");
-        const outline = houses.find(h => h.id === house);
+        const imgs = all.filter(i => meta(i).floor !== undefined);
         let found = false;
-        for (const f of all.filter(i => meta(i).floor === lv))
-          if (contains(outline, (await OBR.scene.items.getItemBounds([f.id])).center)) found = true;
-        if (!found) throw new Error(`บ้านนี้ยังไม่ได้ตั้งรูป${floorName(lv)}`);
+        for (const f of imgs.filter(i => meta(i).floor === lv))
+          if (bestHouse(await OBR.scene.items.getItemBounds([f.id]), houses)?.id === house) found = true;
+        if (!found) throw new Error(`บ้านนี้ยังไม่มีรูป${floorName(lv)} (รูปชั้นที่ตั้งไว้ในฉาก: ${imgs.map(i => meta(i).floor).join(", ") || "ไม่มีเลย"}) วางรูปให้ซ้อนบนกรอบบ้านแล้วกด "ตั้งรูปที่เลือกเป็นชั้นนี้"`);
       }
       await edit([token.id], i => setFloor(i, house, lv));
     }), br(), "ชั้นของรูป (ติดลบ = ใต้ดิน) ", num, button("ตั้งรูปที่เลือกเป็นชั้นนี้", async () => {
       const lv = Number(num.value);
       if (!Number.isInteger(lv) || lv === 0 || lv === 1) throw new Error("ใส่ 2, 3, ... หรือ -1, -2, ... (ชั้น 1 คือแมพเมือง)");
-      await edit(await selected(), i => { i.metadata[NS] = { floor: lv }; i.visible = false; i.locked = true; });
-    }), button("พาโทเคนที่เลือกกลับชั้น 1", async () => edit(await selected(), i => setFloor(i, null, 1))),
+      const ids = await selected();
+      const all = await OBR.scene.items.getItems();
+      await edit(ids, i => { i.metadata[NS] = { floor: lv }; i.visible = false; i.locked = true; });
+      const houses = all.filter(i => meta(i).wall === "house");
+      const target = bestHouse(await OBR.scene.items.getItemBounds([ids[0]]), houses);
+      OBR.notification.show(target ? `ตั้งเป็น${floorName(lv)}ของกรอบบ้านที่ซ้อนกันแล้ว` : "ตั้งแล้ว แต่รูปนี้ไม่ซ้อนกับกรอบบ้านหลังไหนเลย ลากกรอบบ้านทับก่อน", target ? "SUCCESS" : "WARNING");
+    }), button("ตั้งรูปที่เลือกเป็นหลังคา", async () => edit(await selected(), i => { i.metadata[NS] = { roof: true }; i.visible = false; i.locked = true; })),
+    button("พาโทเคนที่เลือกกลับชั้น 1", async () => edit(await selected(), i => setFloor(i, null, 1))),
     button("ล้างค่ารูปชั้นที่เลือก", async () => edit(await selected(), i => { delete i.metadata[NS]; i.visible = true; i.locked = false; })));
 
     const sel = document.createElement("select");
