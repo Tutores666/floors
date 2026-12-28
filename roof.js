@@ -13,7 +13,7 @@ function hit(o, dx, dy, [a, b]) {
 export function sightArea(e, walls) {
   const near = walls.filter(([a, b]) => Math.min(a.x, b.x) <= e.p.x + e.r && Math.max(a.x, b.x) >= e.p.x - e.r
     && Math.min(a.y, b.y) <= e.p.y + e.r && Math.max(a.y, b.y) >= e.p.y - e.r);
-  const angles = [...Array(720)].map((_, i) => i * Math.PI / 360 - Math.PI);
+  const angles = [...Array(360)].map((_, i) => i * Math.PI / 180 - Math.PI);
   // ยิงรังสีเฉียดปลายกำแพงทั้งสองข้างด้วย ขอบเงาที่มุมจะได้คม
   for (const s of near) for (const p of s) {
     const a = Math.atan2(p.y - e.p.y, p.x - e.p.x);
@@ -48,18 +48,18 @@ export function toPixel(item, dpi, p) {
 }
 
 // คืน { key, image, grid } ของรูปหลังคาที่เจาะแล้ว หรือ null = ไม่ต้องเจาะ/เจาะไม่ได้ (ใช้รูปเดิม)
-export async function cutRoof(item, quads, dpi) {
+export async function cutRoof(item, quads, dpi, max) {
   if (!quads.length || !item.image || !item.grid) return null;
   const polys = quads.map(q => q.map(p => toPixel(item, dpi, p)));
   const { width: W, height: H } = item.image;
   // เฉพาะรูปหลังคาที่โดนจริง
   const xs = polys.flat().map(p => p.x), ys = polys.flat().map(p => p.y);
   if (Math.max(...xs) < 0 || Math.min(...xs) > W || Math.max(...ys) < 0 || Math.min(...ys) > H) return null;
-  const key = hash(item.image.url + JSON.stringify(polys.map(q => q.map(p => [Math.round(p.x), Math.round(p.y)]))));
+  const key = hash(max + item.image.url + JSON.stringify(polys.map(q => q.map(p => [Math.round(p.x), Math.round(p.y)]))));
   if (cuts.has(key)) return cuts.get(key);
   const bmp = await loadBitmap(item.image.url);
   if (!bmp) return null;
-  const k = Math.min(1, 1024 / Math.max(W, H)), w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
+  const k = Math.min(1, max / Math.max(W, H)), w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
   const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext("2d");
   ctx.drawImage(bmp, 0, 0, w, h);
   ctx.globalCompositeOperation = "destination-out";
@@ -73,10 +73,10 @@ export async function cutRoof(item, quads, dpi) {
     ctx.closePath();
   }
   ctx.fill();
-  const url = await dataUrl(await canvas.convertToBlob({ type: "image/webp", quality: 0.85 }));
+  const url = await dataUrl(await canvas.convertToBlob({ type: "image/webp", quality: 0.75 }));
   const cut = { key, image: { url, mime: url.slice(5, url.indexOf(";")), width: w, height: h },
     grid: { dpi: item.grid.dpi * w / W, offset: { x: item.grid.offset.x * w / W, y: item.grid.offset.y * h / H } } };
   cuts.set(key, cut);
-  if (cuts.size > 12) cuts.delete(cuts.keys().next().value);
+  if (cuts.size > 32) cuts.delete(cuts.keys().next().value);
   return cut;
 }

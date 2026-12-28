@@ -2,16 +2,16 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed } from "./house.js";
 import { sightArea, cutRoof } from "./roof.js";
 
-const VERSION = "3.9";
+const VERSION = "3.14";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, drag = null, snapOn = true;
 let live = null;          // ตำแหน่งโทเคนที่กำลังลากอยู่ { id, pos } ใช้อัปเดตปุ่ม/หลังคาแบบเรียลไทม์
-let noCut = false;        // Owlbear ไม่รับรูปหลังคาที่เจาะ -> กลับไปเปิดทั้งหลังแบบเดิม
+let cutSize = 768;        // ขนาดรูปหลังคาที่เจาะ ถ้า Owlbear ไม่รับจะลดลง, 0 = ใช้หลังคาเต็ม
 const seen = new Map();   // ตำแหน่งล่าสุดของโทเคน ใช้จับ "เดินเข้า" หลุม และกันเดินทะลุตอนหลังคาปิด
 let inClosed = () => false;   // จุดนี้อยู่ในบ้านที่หลังคาปิดอยู่ไหม
 let softWalls = { lv: 1, list: [] };   // กันเดินแต่ไม่บังสายตา (หน้าต่าง/ปิดเส้นบังสายตา) Owlbear กันให้ไม่ได้
-let doorsWere = false;
+let doorsWere = false, lastDebug = "", lastPick = "", lastPlayer = "";
 let hiddenWalls = [];     // กำแพงที่เอาออกจากหมอกเพราะหลังคาปิด (ยังต้องกันเดิน)
 
 // ───────── เรขาคณิต ─────────
@@ -106,10 +106,15 @@ async function render() {
   const [items, role, me, local, pm, sm, dpi] = await Promise.all([OBR.scene.items.getItems(), OBR.player.getRole(), OBR.player.getId(),
     OBR.scene.local.getItems(i => meta(i).ours), OBR.player.getMetadata(), OBR.scene.getMetadata(), OBR.scene.grid.getDpi()]);
   const lines = pm[NS]?.lines || "full", allDoors = !!pm[NS]?.doors, look = !!pm[NS]?.look, smoke = !!sm[NS]?.smoke, preview = role === "GM" ? pm[NS]?.preview : null;
+  const team = (await OBR.party.getPlayers()).filter(p => p.role === "PLAYER").map(p => p.id);
+  const sig = JSON.stringify([team, me, level, role, dpi, sm[NS], pm[NS], live && [live.id, Math.round(live.pos.x * 4 / dpi), Math.round(live.pos.y * 4 / dpi)], items.map(i => [i.id, i.lastModified])]);
+  if (sig === lastSig) return;
   const houses = await findHouses(OBR, items);
   const tokens = items.filter(i => i.layer === "CHARACTER" && i.type === "IMAGE");
   const mine = tokens.filter(t => preview ? t.id === preview : (meta(t).owner || t.createdUserId) === me);
   const gm = role === "GM" && !(preview && mine.length);
+  // แชร์สายตา: เห็นจากโทเคนของตัวเอง + ของผู้เล่นคนอื่นที่อยู่ในห้อง (ไม่รวมโทเคนของ DM)
+  const viewers = sm[NS]?.shared ? [...mine, ...tokens.filter(t => t.visible !== false && !mine.includes(t) && team.includes(meta(t).owner || t.createdUserId))] : mine;
   if (role === "GM") {
     const legacy = items.filter(i => (meta(i).wall || meta(i).to) && i.type !== "CURVE");
     if (legacy.length) {
@@ -179,8 +184,6 @@ async function render() {
   doorsWere = gmDoors;
   if (role === "GM" && maskFailed && !maskWarned) { maskWarned = true; OBR.notification.show("อ่านส่วนใสของรูปชั้นไม่ได้ ใช้กรอบรูปแทน (วาด \"พื้นที่ชั้น\" ได้)", "WARNING"); }
 
-  const sig = JSON.stringify([me, level, lines, look, smoke, preview, role, sm[NS], pm[NS]?.focus, pm[NS]?.lockLines, allDoors, live && [live.id, Math.round(live.pos.x * 4 / dpi), Math.round(live.pos.y * 4 / dpi)], items.map(i => [i.id, i.lastModified])]);
-  if (sig === lastSig) return;
   const out = [];
   const copy = (key, src, extra) => ({ ...src, ...extra, id: `hf-${crypto.randomUUID()}`, locked: true, disableHit: true, metadata: { [NS]: { ours: true, key } } });
   const ghost = t => out.push(copy(`ghost-${t.id}-${meta(t).up.image.url}`, t, { image: meta(t).up.image, text: meta(t).up.text, grid: meta(t).up.grid || t.grid, layer: "NOTE", attachedTo: t.id }));
@@ -233,11 +236,34 @@ async function render() {
       .metadata({ [NS]: { ours: true, key: "hole" + JSON.stringify(p) } }).build());
   }
 
+  // กางทุกชั้น: สำเนาแต่ละชั้นเรียงทางขวาของบ้าน (ดูอย่างเดียว)
+  const spread = role === "GM" && !preview && pm[NS]?.spread && houses.find(h => h.ids.has(pm[NS].spread));
+  if (spread) {
+    const xs = spread.parts.flatMap(n => [n.b.x0, n.b.x1]), ys = spread.parts.flatMap(n => [n.b.y0, n.b.y1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    [...spread.levels].reverse().forEach((lv, k) => {
+      const dx = (k + 1) * (x1 - x0 + dpi), at = p => ({ x: p.x + dx, y: p.y });
+      const put = (key, src, extra) => out.push(copy(`sp-${key}-${lv}-${Math.round(src.position.x + dx)},${Math.round(src.position.y)}-${src.lastModified}`, src,
+        { position: at(src.position), attachedTo: undefined, visible: true, disableAutoZIndex: true, ...extra }));
+      const c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => at({ x, y }));
+      out.push(buildPath().commands(trace(c)).fillColor("#14151c").fillOpacity(0.92).strokeColor("#eef0fa").strokeOpacity(0.6).strokeWidth(4)
+        .layer("ATTACHMENT").zIndex(500).disableAutoZIndex(true).locked(true).disableHit(true)
+        .metadata({ [NS]: { ours: true, key: "spback" + JSON.stringify(c) } }).build());
+      for (const f of spread.floors(lv)) put(f.id, f, { layer: "ATTACHMENT", zIndex: 501 });
+      for (const p of items.filter(isProp)) if ((meta(p).fl ?? 1) === lv && meta(p).fv !== false && spread.has(p.position)) put(p.id, p, { layer: "ATTACHMENT", zIndex: 502 });
+      const here = tokens.filter(t => (meta(t).up?.level ?? 1) === lv && (meta(t).up ? houseOfToken(houses, t) === spread : spread.has(t.position)));
+      for (const t of here) { const u = meta(t).up; put(t.id, t, { layer: "NOTE", ...(u && { image: u.image, text: u.text, grid: u.grid || t.grid }) }); }
+      const title = `${levelName(lv)} • ${here.length} ตัว`;
+      out.push(buildLabel().plainText(title).position({ x: (x0 + x1) / 2 + dx, y: y0 }).layer("TEXT").locked(true).disableHit(true)
+        .metadata({ [NS]: { ours: true, key: `sptitle-${title}-${dx}-${y0}` } }).build());
+    });
+  }
+
   // กำแพงของชั้นผู้ดู + แสงเกาะโทเคน: Owlbear คำนวณเงาเองแบบเรียลไทม์
   const marked = items.filter(i => meta(i).wall || meta(i).to);
   const viewLevel = role === "GM" && !preview ? level : up?.level ?? 1;
   const block = sm[NS]?.block !== false && !gm;
-  const viewer = gm ? null : mine[0];
+  const viewer = gm ? null : viewers[0];
   const walls1 = marked.filter(i => meta(i).wall);
   // เส้นรอบห้อง (นับช่องเปิดด้วย) ใช้ดูว่าจุดหนึ่งอยู่ "ในบ้าน" หรือแค่ใต้ชายคา
   const outline = walls1.filter(i => meta(i).wall === "house" || (["wall", "door", "window", "gap"].includes(meta(i).wall) && meta(i).level === 1)).flatMap(i => edges(points(i)));
@@ -250,7 +276,7 @@ async function render() {
   const ownRange = t => Number(meta(t).range) || sm[NS]?.range || 30;   // ระยะรายโทเคน (ช่อง)
   const rangeOf = t => (sm[NS]?.farSight || meta(t).far) && !meta(t).up && !houses.some(h => indoors(h, t.position)) ? 1000 : ownRange(t);
   const all1 = [...wallSegs(walls1, 1, dpi), ...shellSegs(walls1, 1, dpi)], sight = seeBlock(all1);
-  const eyes = gm ? [] : mine.filter(t => !meta(t).up).map(t => ({ id: t.id, p: t.position, r: ownRange(t) * dpi }));
+  const eyes = gm ? [] : viewers.filter(t => !meta(t).up).map(t => ({ id: t.id, p: t.position, r: ownRange(t) * dpi }));
   const sees = q => eyes.some(e => { const d = Math.hypot(q.x - e.p.x, q.y - e.p.y);
     if (d > e.r) return false;
     const end = along(e.p, q, Math.max(0, 1 - dpi * 0.1 / (d || 1)));   // หยุดก่อนถึงเป้าเล็กน้อย ประตูที่มองอยู่จึงไม่บังตัวเอง
@@ -258,8 +284,7 @@ async function render() {
   const openings = walls1.filter(i => meta(i).level === 1 && (["window", "gap"].includes(meta(i).wall) || meta(i).win || (meta(i).wall === "door" && meta(i).open))).flatMap(i => edges(points(i)));
   // หลังคาหายทั้งหลังเมื่อ: อยู่ในบ้าน / อยู่ชั้นบนของบ้านนั้น
   // อยู่ข้างนอก = หลังคาถูกเจาะเฉพาะส่วนที่มองลอดประตูเปิด/หน้าต่างเข้าไปเห็น
-  const lifted = h => (up && h === home) || mine.some(t => !meta(t).up && indoors(h, t.position))
-    || (noCut && openings.some(([a, b]) => h.has(along(a, b, 0.5), dpi * 0.5) && [0.2, 0.5, 0.8].some(k => sees(along(a, b, k)))));
+  const lifted = h => (up && h === home) || viewers.some(t => !meta(t).up && indoors(h, t.position));
   const roofed = gm || !viewer ? [] : houses.filter(h => h.roofs.length && !lifted(h));
   const roofView = roofed.length > 0;
   inClosed = p => roofed.some(h => indoors(h, p));
@@ -274,24 +299,24 @@ async function render() {
   hiddenWalls = roofView ? walkBlock(all1).filter(s => !wallSegs(wallMarks, 1, dpi).some(k => JSON.stringify(k) === JSON.stringify(s))
     && !shellSegs(wallMarks, 1, dpi).some(k => JSON.stringify(k) === JSON.stringify(s))) : [];
   softWalls = { lv: viewLevel, list: walkBlock(segs).filter(s => s.f?.noSight || s.f?.win) };
-  const areas = roofView && !noCut ? eyes.map(e => sightArea(e, sight)) : [];
+  const areas = roofView && cutSize ? eyes.map(e => sightArea(e, sight)) : [];
   if (roofView) for (const h of roofed) {
     // บ้านที่ยังไม่วาดกำแพง ไม่เจาะหลังคา ไม่งั้นจะเห็นข้างในหมด
     const walled = outline.some(s => h.has(along(s[0], s[1], 0.5), dpi * 0.5));
     const seen = walled ? areas : [];
     for (const r of h.roofs) {
-      const cut = await cutRoof(r, seen, dpi);
+      const cut = await cutRoof(r, seen, dpi, cutSize).catch(e => { console.warn("เจาะหลังคาไม่ได้", e); return null; });
       out.push(copy(cut ? `roofcut-${r.id}-${cut.key}` : `roof-${r.id}`, r,
         { layer: "ATTACHMENT", zIndex: 10 + r.zIndex, visible: true, ...(cut && { image: cut.image, grid: cut.grid }) }));
     }
   }
   // ชายคาที่ยื่นออกมาต้องไม่ซ่อนของที่อยู่นอกกำแพง: วาดโทเคนและประตูที่มองเห็นทับบนหลังคา
   for (const h of roofed) {
-    for (const t of tokens) if (!meta(t).up && t.visible !== false && h.has(t.position) && !indoors(h, t.position) && (mine.some(m => m.id === t.id) || sees(t.position)))
+    for (const t of tokens) if (!meta(t).up && t.visible !== false && h.has(t.position) && !indoors(h, t.position) && (viewers.some(m => m.id === t.id) || sees(t.position)))
       out.push(copy(`eave-${t.id}-${t.image.url}`, t, { layer: "NOTE", attachedTo: t.id }));
     for (const i of walls1) if (meta(i).wall === "door" && meta(i).level === 1) for (const [a, b] of edges(points(i)))
       if (h.has(along(a, b, 0.5), dpi * 0.5) && sees(along(a, b, 0.5)))
-        out.push(buildCurve().points([a, b]).tension(0).closed(false).strokeColor(COLORS.door).strokeWidth(10).layer("NOTE").locked(true).disableHit(true)
+        out.push(buildCurve().points([a, b]).tension(0).closed(false).strokeColor(COLORS.door).strokeWidth(10).layer("ATTACHMENT").zIndex(1001).disableAutoZIndex(true).locked(true).disableHit(true)
           .metadata({ [NS]: { ours: true, key: "eavedoor" + JSON.stringify([a, b]) } }).build());
   }
   const addWall = (p, q, blocking, one) => {
@@ -301,7 +326,7 @@ async function render() {
   };
   for (const s of seeBlock(segs)) addWall(s[0], s[1], block && !s.f?.pass, s.f?.one);
   for (const s of seeBlock(shellSegs(wallMarks, viewLevel, dpi))) addWall(s[0], s[1], false, s.f?.one);
-  if (!gm && !smoke) for (const t of mine.filter(t => (meta(t).up?.level ?? 1) === viewLevel))
+  if (!gm && !smoke) for (const t of viewers.filter(t => (meta(t).up?.level ?? 1) === viewLevel))
     out.push(buildLight().position(t.position).attachedTo(t.id).disableAttachmentBehavior(["ROTATION", "VISIBLE"])
       .sourceRadius(dpi * 0.15).attenuationRadius(dpi * rangeOf(t)).lightType("PRIMARY")
       .metadata({ [NS]: { ours: true, key: `light-${t.id}-${rangeOf(t)}-${dpi}` } }).build());
@@ -310,8 +335,8 @@ async function render() {
   const fade = lines === "none" ? 0 : lines === "faint" ? 0.2 : 1;   // ความชัดของเส้นบนจอ DM
   if (role === "GM" && !preview) {
     const line = (p, q, color, dash, key) => fade && out.push(buildCurve().points([p, q]).tension(0).closed(false).strokeColor(color)
-      .strokeOpacity(fade).strokeWidth(8).strokeDash(dash).layer("CONTROL").locked(true).disableHit(true)
-      .metadata({ [NS]: { ours: true, key: key + fade + JSON.stringify([p, q]) } }).build());
+      .strokeOpacity(fade).strokeWidth(8).strokeDash(dash).layer("ATTACHMENT").zIndex(1000).disableAutoZIndex(true).locked(true).disableHit(true)
+      .metadata({ [NS]: { ours: true, key: "l2" + key + fade + JSON.stringify([p, q]) } }).build());
     for (const s of wallSegs(marked.filter(i => meta(i).wall), level, dpi, true)) {
       const f = s.f || {};
       line(s[0], s[1], f.win ? COLORS.window : f.noSight ? "#888888" : COLORS.wall, f.pass ? [20, 20] : f.one ? [48, 12] : [], `edit${!!f.win}${!!f.noSight}${!!f.pass}${!!f.one}`);
@@ -319,8 +344,8 @@ async function render() {
     for (const i of marked.filter(i => meta(i).level === level)) {
       const kind = meta(i).wall;
       if (meta(i).to) fade && out.push(buildCurve().points(circlePts(stairAt(i), dpi * 0.3)).tension(0).closed(true).strokeOpacity(fade)
-        .fillColor(meta(i).auto ? "#e5484d" : "#ab4aba").fillOpacity(0.4 * fade).strokeColor(meta(i).auto ? "#e5484d" : "#ab4aba").layer("CONTROL").locked(true).disableHit(true)
-        .metadata({ [NS]: { ours: true, key: "stair" + i.id + stairAt(i).x + fade } }).build());
+        .fillColor(meta(i).auto ? "#e5484d" : "#ab4aba").fillOpacity(0.4 * fade).strokeColor(meta(i).auto ? "#e5484d" : "#ab4aba").layer("ATTACHMENT").zIndex(1000).disableAutoZIndex(true).locked(true).disableHit(true)
+        .metadata({ [NS]: { ours: true, key: "l2stair" + i.id + stairAt(i).x + fade } }).build());
       else if (kind === "hole") edges(points(i)).forEach(([p, q]) => line(p, q, COLORS.hole, [], "edit"));
       else if (kind !== "house" && kind !== "wall") edges(points(i)).forEach(([p, q]) =>
         line(p, q, kind === "gap" ? "#888888" : meta(i).win ? COLORS.window : COLORS[kind], kind === "gap" ? [4, 24] : meta(i).open ? [20, 20] : [], "edit" + kind + !!meta(i).open + !!meta(i).win));
@@ -342,20 +367,22 @@ async function render() {
   const add = out.filter(i => !have.has(meta(i).key)), drop = local.filter(i => !want.has(meta(i).key)).map(i => i.id);
   if (add.length) try { await OBR.scene.local.addItems(add); }
   catch (e) {
-    if (noCut || !add.some(i => meta(i).key.startsWith("roofcut-"))) throw e;
-    console.error(e); noCut = true; lastSig = ""; again = true;
-    OBR.notification.show("เจาะหลังคาแบบหมอกไม่ได้ ใช้แบบเปิดทั้งหลังแทน", "WARNING");
+    if (!cutSize || !add.some(i => meta(i).key.startsWith("roofcut-"))) throw e;
+    console.error(e); cutSize = cutSize > 384 ? 384 : 0; lastSig = ""; again = true;
+    if (!cutSize) OBR.notification.show("เจาะหลังคาไม่ได้ จะแสดงหลังคาเต็มแทน", "WARNING");
     return;
   }
   // รอให้รูปใหม่โหลดก่อนลบรูปเก่า หลังคาจะได้ไม่กะพริบ
   if (drop.length && add.some(i => meta(i).key.startsWith("roof"))) await new Promise(r => setTimeout(r, 150));
   if (drop.length) await OBR.scene.local.deleteItems(drop);
   lastSig = sig;
-  await OBR.player.setMetadata({ [NS + "/debug"]: { at: new Date().toLocaleTimeString(), role, gm, preview: !!preview, viewLevel, mine: mine.length,
+  const info = { role, gm, preview: !!preview, viewLevel, mine: mine.length,
     houses: houses.length, floors: houses.reduce((n, h) => n + h.levels.length - 1, 0), walls: out.filter(i => i.type === "WALL").length, lights: out.filter(i => i.type === "LIGHT").length, smoke, block, roofView,
-    doors: allDoors, doorIcons: icons,
+    doors: allDoors, doorIcons: icons, roofImages: houses.reduce((n, h) => n + h.roofs.length, 0), roofedHouses: roofed.length, cutSize,
     tokenAt: mine[0] ? [Math.round(mine[0].position.x), Math.round(mine[0].position.y)] : null,
-    nearestWallInSquares: mine[0] && segs.length ? +(Math.min(...segs.map(s => segDist(mine[0].position, s))) / dpi).toFixed(2) : null } });
+    nearestWallInSquares: mine[0] && segs.length ? +(Math.min(...segs.map(s => segDist(mine[0].position, s))) / dpi).toFixed(2) : null };
+  const text = JSON.stringify(info);
+  if (!live && text !== lastDebug) { lastDebug = text; await OBR.player.setMetadata({ [NS + "/debug"]: { at: new Date().toLocaleTimeString(), ...info } }); }
 }
 
 // ปุ่มประตู/บันได (เฉพาะเครื่องนี้): ประตู = อยู่กลางประตู, บันได = เกาะข้างโทเคน
@@ -522,15 +549,21 @@ async function pressSelected(selection) {
   await press(meta(hit).button);
 }
 
-async function update() {
+let timer = null, lastRun = 0;
+function update() {
   if (running) { again = true; return; }
-  running = true;
-  try { do { again = false; await render(); } while (again); }
+  if (timer) return;
+  const gap = live ? 120 : 40;   // ระหว่างลากคำนวณไม่เกิน ~8 ครั้ง/วินาที
+  timer = setTimeout(run, Math.max(0, lastRun + gap - Date.now()));
+}
+async function run() {
+  timer = null; running = true; again = false;
+  try { await render(); }
   catch (e) {
-    console.error(e);
+    console.error(e); lastDebug = "";
     OBR.player.setMetadata({ [NS + "/debug"]: { error: String(e.message || JSON.stringify(e)) } });
     OBR.notification.show("House Floors: " + (e.message || JSON.stringify(e)), "ERROR");
-  } finally { running = false; }
+  } finally { running = false; lastRun = Date.now(); if (again) update(); }
 }
 
 // ───────── เครื่องมือของ DM ─────────
@@ -574,15 +607,15 @@ async function createLineMenus() {
   await add("win", "window", [["ทำเป็นหน้าต่าง", f("win", true, "!="), f("wall", "window", "!=")], ["เลิกเป็นหน้าต่าง"]], d => { d.win = !(d.win || d.wall === "window"); if (d.wall === "window") d.wall = "wall"; });
   await add("door", "door", [["ทำเป็นประตู", f("wall", "door", "!=")], ["เลิกเป็นประตู"]], d => { if (d.wall === "window") d.win = true; d.wall = d.wall === "door" ? "wall" : "door"; d.open = d.locked = false; });
   await add("sight", "erase", [["ปิดเส้นบังสายตา", f("noSight", true, "!=")], ["เปิดเส้นบังสายตา"]], d => { d.noSight = !d.noSight; });
-  await add("open", "door", [["เปิดประตู", door, f("open", true, "!=")], ["ปิดประตู", door]], d => { d.open = !d.open; d.locked = false; });
-  await add("lock", "btn/lock", [["ล็อกประตู", door, f("locked", true, "!=")], ["ปลดล็อกประตู", door]], d => { d.locked = !d.locked; if (d.locked) d.open = false; });
+  await add("open", "ctx-door", [["เปิดประตู", door, f("open", true, "!=")], ["ปิดประตู", door]], d => { d.open = !d.open; d.locked = false; });
+  await add("lock", "ctx-lock", [["ล็อกประตู", door, f("locked", true, "!=")], ["ปลดล็อกประตู", door]], d => { d.locked = !d.locked; if (d.locked) d.open = false; });
   const onDoor = async (c, patch) => {
     const ids = c.items.map(i => meta(i).button.target);
     await OBR.scene.items.updateItems(ids, l => l.forEach(i => { i.metadata[NS] = { ...meta(i), ...patch(meta(i)) }; }));
   };
   for (const [id, svg, label, patch] of [
-    ["open", "btn/open", "เปิด / ปิดประตู", d => ({ open: !d.open, locked: false })],
-    ["lock", "btn/lock", "ล็อก / ปลดล็อกประตู", d => ({ locked: !d.locked, open: d.locked ? d.open : false })]]) {
+    ["open", "ctx-door", "เปิด / ปิดประตู", d => ({ open: !d.open, locked: false })],
+    ["lock", "ctx-lock", "ล็อก / ปลดล็อกประตู", d => ({ locked: !d.locked, open: d.locked ? d.open : false })]]) {
     await OBR.contextMenu.create({ id: `${NS}/icon-${id}`,
       icons: [{ icon: icon(svg), label, filter: { roles: ["GM"], every: [{ key: ["metadata", NS, "button", "gm"], value: true }] } }],
       onClick: c => onDoor(c, patch).catch(e => OBR.notification.show(e.message || JSON.stringify(e), "ERROR")) });
@@ -845,13 +878,16 @@ async function createTools() {
 OBR.onReady(() => {
   OBR.scene.items.onChange(update);
   OBR.scene.onMetadataChange(update);
+  OBR.party.onChange(update);
   OBR.scene.onReadyChange(() => { lastSig = ""; primed = false; spots.clear(); update(); });
   OBR.player.onChange(p => {
-    pressSelected(p.selection).catch(console.error);
+    const pick = String(p.selection);
+    if (pick !== lastPick) { lastPick = pick; pressSelected(p.selection).catch(console.error); }
     snapOn = p.metadata[NS + "/snap"] !== false;
     const lv = p.metadata[NS + "/level"];
     if (Number.isInteger(lv) && lv !== 0) level = lv;
-    update();
+    const key = JSON.stringify([p.role, p.metadata[NS], lv]);
+    if (key !== lastPlayer) { lastPlayer = key; update(); }
   });
   OBR.tool.onToolChange(() => hud().catch(console.error));
   OBR.player.getMetadata().then(m => { snapOn = m[NS + "/snap"] !== false; });

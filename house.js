@@ -37,7 +37,15 @@ const nearPoly = (p, pts, tol) => inPoly(p, pts) || pts.some((a, i) => {
 });
 
 // อ่านความโปร่งใสของรูป (ย่อไม่เกิน 512px) อ่านไม่ได้ = ใช้กรอบสี่เหลี่ยมของรูป
-const masks = new Map();
+const masks = new Map(), bounds = new Map();
+async function boundsOf(OBR, i, dpi) {
+  const key = `${i.id}:${i.lastModified}:${dpi}`;
+  if (!bounds.has(key)) {
+    bounds.set(key, await OBR.scene.items.getItemBounds([i.id]));
+    if (bounds.size > 300) bounds.delete(bounds.keys().next().value);
+  }
+  return bounds.get(key);
+}
 export let maskFailed = false;
 function loadMask(url) {
   if (!masks.has(url)) masks.set(url, (async () => {
@@ -77,7 +85,7 @@ export async function findHouses(OBR, items) {
   const create = n => { const h = { parts: [], ids: new Set() }; add(h, n); houses.push(h); return h; };
   for (const i of items.filter(i => meta(i).wall === "house")) create(node(i, framePts(i)));
   const images = async pred => Promise.all(items.filter(pred).map(async i => {
-    const { min, max } = await OBR.scene.items.getItemBounds([i.id]);
+    const { min, max } = await boundsOf(OBR, i, dpi);
     const n = node(i, [{ x: min.x, y: min.y }, { x: max.x, y: min.y }, { x: max.x, y: max.y }, { x: min.x, y: max.y }]);
     if (i.image && i.grid) { n.dpi = dpi; n.mask = await loadMask(i.image.url); }
     // "พื้นที่ชั้น" ที่ DM วาดทับรูป ใช้แทนรูปร่างของรูป (สำหรับรูปพื้นทึบ)
