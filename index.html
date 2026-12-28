@@ -37,7 +37,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.24", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.28", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -144,7 +144,6 @@ OBR.onReady(async () => {
     await part("ชั้นของฉัน", async () => {
       panes.floor.append(switchRow("มองลงรูพื้น (เมื่ออยู่ชั้นบน)", async () => !!(await playerMeta()).look, v => setPlayer({ look: v })));
       panes.floor.append($("div", { className: "chip", textContent: "เดินไปที่บันได/ประตู ปุ่มจะขึ้นข้างโทเคน แตะได้เลย" }));
-      panes.floor.append(switchRow("แสดงช่องระยะมอง (D&D)", async () => (await playerMeta()).cells !== false, v => setPlayer({ cells: v })));
       await tokenList(panes.floor, true);
     });
     show("floor");
@@ -168,7 +167,22 @@ OBR.onReady(async () => {
       const b = box(best), max = { x: b.x1 + best.levels.length * (b.x1 - b.x0 + dpi), y: b.y1 }, min = { x: b.x0, y: b.y0 };
       await OBR.viewport.animateToBounds({ min, max, width: max.x - min.x, height: max.y - min.y, center: { x: (min.x + max.x) / 2, y: (min.y + max.y) / 2 } });
     };
-    panes.floor.append(card("ระยะมอง", switchRow("แสดงช่องระยะมอง (D&D)", async () => (await playerMeta()).cells !== false, v => setPlayer({ cells: v }))));
+    // ปุ่มเลือกชั้นโดยตรง: มีเท่าที่บ้านในฉากมีจริง
+    const picks = $("div", { className: "row", style: "flex-wrap:wrap;justify-content:flex-start;gap:4px" });
+    let ver = 0;
+    const drawPicks = async () => {
+      const mine = ++ver, houses = await findHouses(OBR, await OBR.scene.items.getItems()), cur = await lvNow();
+      const levels = [...new Set([1, ...houses.flatMap(h => h.levels)])].sort((a, b) => a - b);
+      if (mine !== ver) return;
+      picks.replaceChildren(...levels.map(lv => button(floorName(lv), async () => {
+        await setPlayer({ focus: true, spread: null, preview: null });
+        await OBR.player.setMetadata({ [NS + "/level"]: lv });
+      }, lv === cur ? "on" : "")));
+    };
+    await drawPicks();
+    OBR.player.onChange(() => drawPicks().catch(() => {}));
+    let picksWait; OBR.scene.items.onChange(() => { clearTimeout(picksWait); picksWait = setTimeout(() => drawPicks().catch(() => {}), 250); });
+    panes.floor.append(card("เลือกดูชั้น", picks));
     panes.floor.append(card("เดินและประตู", $("div", { className: "chip", style: "margin-top:8px;white-space:normal", textContent: "แตะไอคอนประตู = เปิด/ปิด • คลิกขวาที่ไอคอนประตู = เมนูล็อก/ปลดล็อก" })));
     panes.floor.append(card("มุมมองชั้นของ DM",
       $("div", { className: "row" }, $("span", { textContent: "ชั้นที่ดู" }), view.el),
