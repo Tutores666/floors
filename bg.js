@@ -1,6 +1,6 @@
-import OBR, { buildPath, buildWall, buildLight, buildLine, buildCurve, buildShape, Command } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+import OBR, { buildPath, buildWall, buildLight, buildCurve, Command } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 
-const NS = "local.house-floors2", VERSION = "2.5";
+const NS = "local.house-floors2", VERSION = "2.7";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", popup = "", running = false, again = false;
 let level = 1, drag = null, snapOn = true;
@@ -83,10 +83,42 @@ async function render() {
     const b = await OBR.scene.items.getItemBounds([i.id]);
     return { item: i, level: meta(i).floor, house: bestHouse(b, houses)?.id };
   }));
-  const roofImgs = await Promise.all(items.filter(i => meta(i).roof).map(async i => ({ item: i, center: (await OBR.scene.items.getItemBounds([i.id])).center })));
+  const roofImgs = await Promise.all(items.filter(i => meta(i).roof).map(async i => ({ item: i, b: await OBR.scene.items.getItemBounds([i.id]) })));
   const tokens = items.filter(i => i.layer === "CHARACTER" && i.type === "IMAGE");
   const mine = tokens.filter(t => preview ? t.id === preview : (meta(t).owner || t.createdUserId) === me);
   const gm = role === "GM" && !(preview && mine.length);
+  if (role === "GM") {
+    const legacy = items.filter(i => (meta(i).wall || meta(i).to) && i.type !== "CURVE");
+    if (legacy.length) {
+      try {
+        const made = legacy.map(i => {
+          const closed = i.type === "SHAPE", p = points(i), kind = meta(i).wall;
+          const c = buildCurve().points(closed && p.length > 1 ? p.slice(0, -1) : p).tension(0).closed(closed).fillOpacity(0)
+            .strokeColor(COLORS[kind] || "#ab4aba").strokeWidth(8).layer("DRAWING").locked(true)
+            .metadata({ [NS]: { ...meta(i), ...(meta(i).to ? { at: { x: i.position.x, y: i.position.y } } : {}) } }).build();
+          c.visible = false;
+          return c;
+        });
+        made.forEach((c, k) => { c.id = legacy[k].id; });
+        await OBR.scene.items.deleteItems(legacy.map(i => i.id));
+        try { await OBR.scene.items.addItems(made); }
+        catch (e) { await OBR.scene.items.addItems(legacy); throw e; }
+        OBR.notification.show(`แปลงของเก่า ${legacy.length} ชิ้นเป็นรูปแบบใหม่แล้ว`);
+      } catch (e) { console.error(e); OBR.notification.show("แปลงของเก่าไม่สำเร็จ: " + (e.message || JSON.stringify(e)), "ERROR"); }
+      lastSig = ""; again = true; return;
+    }
+  }
+  // โทเคนชั้นบน/ใต้ดินที่ออกนอกกรอบบ้าน (เช่น กระโดดออกทางหน้าต่าง) กลับไปอยู่ชั้น 1 อัตโนมัติ
+  const fallers = tokens.filter(t => meta(t).up && (role === "GM" || mine.some(m => m.id === t.id)))
+    .filter(t => { const h = houses.find(x => x.id === meta(t).up.house); return h && !inPoly(t.position, h.pts); });
+  if (fallers.length) {
+    await OBR.scene.items.updateItems(fallers.map(t => t.id), l => l.forEach(i => {
+      const { up, ...rest } = meta(i);
+      i.image = up.image; i.text = up.text; i.metadata[NS] = rest;
+    }));
+    OBR.notification.show(`${fallers.length > 1 ? fallers.length + " โทเคน" : "โทเคน"}ออกนอกบ้าน ลงมาอยู่ชั้น 1`);
+    lastSig = ""; again = true; return;
+  }
   await stairs(items, gm ? tokens.filter(t => t.lastModifiedUserId === me) : mine, dpi);
 
   const sig = JSON.stringify([me, level, look, smoke, preview, role, sm[NS], items.map(i => [i.id, i.lastModified])]);
@@ -120,24 +152,22 @@ async function render() {
   const marked = items.filter(i => meta(i).wall || meta(i).to);
   const viewLevel = role === "GM" && !preview ? level : up?.level ?? 1;
   const block = sm[NS]?.block !== false && !gm;
-  // มุมมองจากนอกบ้าน: "roof" = เห็นหลังคา/หลังบ้าน (ผนังบ้านไม่บังสายตา ใช้หลังคาปิดข้างในแทน)
+  // มุมมองจากนอกบ้าน "roof": บ้านที่ DM ตั้งรูปหลังคาไว้ ผนังไม่บังสายตา (เห็นหลังบ้าน) และรูปหลังคาปิดข้างใน
+  // บ้านที่ยังไม่มีรูปหลังคาใช้แบบ "บ้านบังแมพ" ต่อไป เพื่อไม่ให้ข้างในโผล่
   const viewer = gm ? null : mine[0];
+  for (const r of roofImgs) r.house = bestHouse(r.b, houses)?.id;
+  const roofed = houses.filter(h => roofImgs.some(r => r.house === h.id));
   const roofView = !!viewer && !up && sm[NS]?.outside === "roof" && !houses.some(h => inPoly(viewer.position, h.pts));
-  const nearHouse = p => houses.some(h => inPoly(p, h.pts) || edges(h.pts).some(s => segDist(p, s) < dpi * 0.25));
+  const nearRoofed = p => roofed.some(h => inPoly(p, h.pts) || edges(h.pts).some(s => segDist(p, s) < dpi * 0.25));
   const wallMarks = marked.filter(i => meta(i).wall).filter(i => {
     if (!roofView) return true;
-    if (meta(i).wall === "house") return false;
+    if (meta(i).wall === "house") return !roofed.some(h => h.id === i.id);
     const pts = points(i);
-    return !(["wall", "door", "window", "gap"].includes(meta(i).wall) && nearHouse(pts[0]) && nearHouse(pts[pts.length - 1]));
+    return !(["wall", "door", "window", "gap"].includes(meta(i).wall) && nearRoofed(pts[0]) && nearRoofed(pts[pts.length - 1]));
   });
   const segs = wallSegs(wallMarks, viewLevel, dpi);
-  if (roofView) for (const h of houses) {
-    const r = roofImgs.find(r => inPoly(r.center, h.pts));
-    out.push(r ? copy(`roof-${r.item.id}`, r.item, { layer: "ATTACHMENT", zIndex: 0, visible: true })
-      : buildPath().commands(trace(h.pts.slice(0, -1))).fillColor("#4a4036").fillOpacity(1).strokeColor("#2a241d").strokeOpacity(1)
-        .strokeWidth(6).layer("ATTACHMENT").zIndex(0).locked(true).disableHit(true)
-        .metadata({ [NS]: { ours: true, key: "roof" + h.id + JSON.stringify(h.pts[0]) } }).build());
-  }
+  if (roofView) for (const r of roofImgs) if (roofed.some(h => h.id === r.house))
+    out.push(copy(`roof-${r.item.id}`, r.item, { layer: "ATTACHMENT", zIndex: r.item.zIndex, visible: true }));
   for (const [p, q] of segs)
     out.push(buildWall().points([p, q]).doubleSided(true).blocking(block)
       .metadata({ [NS]: { ours: true, key: `wall${block}` + JSON.stringify([p, q]) } }).build());
@@ -149,26 +179,28 @@ async function render() {
 
   // จอ DM: เส้นของชั้นที่กำลังแก้ (ตัดช่องประตู/หน้าต่างแล้ว) ชั้นอื่นซ่อน
   if (role === "GM" && !preview) {
-    const line = (p, q, color, dash, key) => out.push(buildLine().startPosition(p).endPosition(q).strokeColor(color)
+    const line = (p, q, color, dash, key) => out.push(buildCurve().points([p, q]).tension(0).closed(false).strokeColor(color)
       .strokeWidth(8).strokeDash(dash).layer("CONTROL").locked(true).disableHit(true)
       .metadata({ [NS]: { ours: true, key: key + JSON.stringify([p, q]) } }).build());
     for (const [p, q] of wallSegs(marked.filter(i => meta(i).wall), level, dpi, true)) line(p, q, COLORS.wall, [], "edit");
     for (const i of marked.filter(i => meta(i).level === level)) {
       const kind = meta(i).wall;
-      if (meta(i).to) out.push(buildShape().shapeType("CIRCLE").width(dpi * 0.6).height(dpi * 0.6).position(i.position)
+      if (meta(i).to) out.push(buildCurve().points(circlePts(stairAt(i), dpi * 0.3)).tension(0).closed(true)
         .fillColor("#ab4aba").fillOpacity(0.4).strokeColor("#ab4aba").layer("CONTROL").locked(true).disableHit(true)
-        .metadata({ [NS]: { ours: true, key: "stair" + i.id + i.position.x } }).build());
+        .metadata({ [NS]: { ours: true, key: "stair" + i.id + stairAt(i).x } }).build());
       else if (kind === "hole") edges(points(i)).forEach(([p, q]) => line(p, q, COLORS.hole, [], "edit"));
       else if (kind !== "house" && kind !== "wall") edges(points(i)).forEach(([p, q]) =>
         line(p, q, kind === "gap" ? "#888888" : COLORS[kind], kind === "gap" ? [4, 24] : meta(i).open ? [20, 20] : [], "edit" + kind + !!meta(i).open));
     }
     const want = i => (meta(i).wall === "house" || meta(i).level === level) ? (meta(i).to ? 0.4 : 0.7) : 0;
     const stale = marked.filter(i => i.visible !== false || Math.abs((meta(i).to ? i.style?.fillOpacity : i.style?.strokeOpacity) - want(i)) > 0.01);
-    if (stale.length) await OBR.scene.items.updateItems(stale.map(i => i.id), l => l.forEach(i => {
-      i.visible = false;
-      if (meta(i).to) { i.style.fillOpacity = want(i); i.style.strokeOpacity = want(i); }
-      else { i.style.strokeOpacity = want(i); i.style.fillOpacity = 0; }
-    }));
+    if (stale.length) try {
+      await OBR.scene.items.updateItems(stale.map(i => i.id), l => l.forEach(i => {
+        i.visible = false;
+        if (meta(i).to) { i.style.fillOpacity = want(i); i.style.strokeOpacity = want(i); }
+        else { i.style.strokeOpacity = want(i); i.style.fillOpacity = 0; }
+      }));
+    } catch (e) { console.error(e); } // ไม่ให้หมอก/กำแพงล้มไปด้วย
   }
 
   const have = new Set(local.map(i => meta(i).key)), want = new Set(out.map(i => meta(i).key));
@@ -187,7 +219,7 @@ async function stairs(items, mine, dpi) {
   let token = null, ids = [], tags = [];
   for (const t of mine) {
     const lv = meta(t).up?.level ?? 1;
-    const here = items.filter(s => meta(s).to && meta(s).level === lv && Math.hypot(t.position.x - s.position.x, t.position.y - s.position.y) < dpi * 0.6);
+    const here = items.filter(s => meta(s).to && meta(s).level === lv && Math.hypot(t.position.x - stairAt(s).x, t.position.y - stairAt(s).y) < dpi * 0.6);
     const doors = items.filter(i => meta(i).wall === "door" && meta(i).level === lv && edges(points(i)).some(s => segDist(t.position, s) < dpi * 0.8));
     const all = [...here, ...doors];
     if (all.length) { token = t; ids = all.map(s => s.id); tags = all.map(s => meta(s).to ? meta(s).to.level : meta(s).open ? "close" : "open"); break; }
@@ -197,7 +229,7 @@ async function stairs(items, mine, dpi) {
   popup = key;
   if (!token) return OBR.popover.close(NS + "/stairs");
   const at = await OBR.viewport.transformPoint({ x: token.position.x, y: token.position.y - dpi * 0.7 });
-  await OBR.popover.open({ id: NS + "/stairs", width: 72 * ids.length, height: 72, hidePaper: true, disableClickAway: true,
+  await OBR.popover.open({ id: NS + "/stairs", width: 88 * ids.length, height: 96, hidePaper: true, disableClickAway: true,
     anchorReference: "POSITION", anchorPosition: { left: Math.round(at.x), top: Math.round(at.y) },
     anchorOrigin: { horizontal: "CENTER", vertical: "CENTER" }, transformOrigin: { horizontal: "CENTER", vertical: "BOTTOM" },
     url: new URL(`./index.html?${new URLSearchParams({ token: token.id, stairs: ids, levels: tags })}`, location.href).href });
@@ -238,14 +270,15 @@ async function nearest(p, filter) {
     }
   return best;
 }
+const ptsFor = (kind, a, b) => isRect(kind) ? [{ ...a }, { x: b.x, y: a.y }, { ...b }, { x: a.x, y: b.y }] : [{ ...a }, { ...b }];
+// ของที่ต้องแก้ไขภายหลังทั้งหมดใช้ชนิด CURVE เพราะ Owlbear ปฏิเสธการอัปเดตเส้น LINE
 function shape(kind, a, b) {
-  const data = { [NS]: { wall: kind, level: kind === "house" ? 0 : level } };
-  const builder = isRect(kind)
-    ? buildShape().shapeType("RECTANGLE").position({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) })
-        .width(Math.abs(b.x - a.x)).height(Math.abs(b.y - a.y)).fillOpacity(0)
-    : buildLine().startPosition(a).endPosition(b);
-  return builder.strokeColor(COLORS[kind]).strokeWidth(8).layer("DRAWING").locked(true).metadata(data).build();
+  return buildCurve().points(ptsFor(kind, a, b)).tension(0).closed(isRect(kind)).fillOpacity(0)
+    .strokeColor(COLORS[kind]).strokeWidth(8).layer("DRAWING").locked(true)
+    .metadata({ [NS]: { wall: kind, level: kind === "house" ? 0 : level } }).build();
 }
+const stairAt = s => meta(s).at || s.position; // รุ่นเก่าเก็บจุดบันไดไว้ที่ position
+const circlePts = (c, r) => [...Array(12)].map((_, i) => ({ x: c.x + Math.cos(i * Math.PI / 6) * r, y: c.y + Math.sin(i * Math.PI / 6) * r }));
 async function toggleDoor(p) {
   const n = await nearest(p, i => meta(i).wall === "door" && meta(i).level === level);
   if (!n || n.d > (await OBR.scene.grid.getDpi()) * 0.5)
@@ -257,9 +290,9 @@ async function toggleDoor(p) {
 // แถบบอกชั้น/โหมดมุมจอ ขณะเปิดเครื่องมือ
 async function hud() {
   if ((await OBR.tool.getActiveTool()) !== TOOL) return OBR.popover.close(NS + "/hud");
-  await OBR.popover.open({ id: NS + "/hud", width: 520, height: 44, hidePaper: true, disableClickAway: true,
-    anchorReference: "POSITION", anchorPosition: { left: 12, top: 12 },
-    anchorOrigin: { horizontal: "LEFT", vertical: "TOP" }, transformOrigin: { horizontal: "LEFT", vertical: "TOP" },
+  await OBR.popover.open({ id: NS + "/hud", width: 460, height: 44, hidePaper: true, disableClickAway: true,
+    anchorReference: "POSITION", anchorPosition: { left: Math.round((await OBR.viewport.getWidth()) / 2), top: 64 },
+    anchorOrigin: { horizontal: "CENTER", vertical: "TOP" }, transformOrigin: { horizontal: "CENTER", vertical: "TOP" },
     url: new URL("./index.html?hud=1", location.href).href });
 }
 
@@ -296,13 +329,7 @@ async function createTools() {
         const d = drag;
         if (!d?.update) return;
         d.end = d.snap(e.pointerPosition);
-        d.update(item => {
-          if (!isRect(kind)) item.endPosition = d.end;
-          else {
-            item.position = { x: Math.min(d.start.x, d.end.x), y: Math.min(d.start.y, d.end.y) };
-            item.width = Math.abs(d.end.x - d.start.x); item.height = Math.abs(d.end.y - d.start.y);
-          }
-        });
+        d.update(item => { item.points = ptsFor(kind, d.start, d.end); });
       },
       onToolDragEnd: async (_, e) => {
         const d = drag; drag = null;
@@ -395,8 +422,8 @@ async function createTools() {
       const house = [from.p, p].map(q => all.filter(h => meta(h).wall === "house").find(h => inPoly(q, points(h)))).find(Boolean);
       if (!house) return void OBR.notification.show("จุดบันไดอย่างน้อยหนึ่งจุดต้องอยู่ในกรอบบ้าน", "WARNING");
       const mark = (at, lv, to) => {
-        const m = buildShape().shapeType("CIRCLE").width(dpi * 0.6).height(dpi * 0.6).position(at).fillColor("#ab4aba").fillOpacity(0.4)
-          .strokeColor("#ab4aba").layer("DRAWING").locked(true).metadata({ [NS]: { stairs: true, level: lv, to: { ...to, house: house.id } } }).build();
+        const m = buildCurve().points(circlePts(at, dpi * 0.3)).tension(0).closed(true).fillColor("#ab4aba").fillOpacity(0.4)
+          .strokeColor("#ab4aba").layer("DRAWING").locked(true).metadata({ [NS]: { stairs: true, level: lv, at, to: { ...to, house: house.id } } }).build();
         m.visible = false;
         return m;
       };
@@ -411,7 +438,7 @@ async function createTools() {
     onToolClick: async (_, e) => {
       const d = await OBR.scene.grid.getDpi();
       const stair = (await OBR.scene.items.getItems(i => meta(i).to && meta(i).level === level))
-        .find(i => Math.hypot(i.position.x - e.pointerPosition.x, i.position.y - e.pointerPosition.y) < d * 0.4);
+        .find(i => Math.hypot(stairAt(i).x - e.pointerPosition.x, stairAt(i).y - e.pointerPosition.y) < d * 0.4);
       if (stair) return void OBR.scene.items.deleteItems([stair.id]);
       const opening = await nearest(e.pointerPosition, i => onThisFloor(i) && ["window", "door", "gap"].includes(meta(i).wall));
       if (opening && opening.d < d * 0.3) {
@@ -438,7 +465,12 @@ OBR.onReady(() => {
   OBR.scene.items.onChange(update);
   OBR.scene.onMetadataChange(update);
   OBR.scene.onReadyChange(() => { lastSig = ""; popup = ""; update(); });
-  OBR.player.onChange(p => { snapOn = p.metadata[NS + "/snap"] !== false; update(); });
+  OBR.player.onChange(p => {
+    snapOn = p.metadata[NS + "/snap"] !== false;
+    const lv = p.metadata[NS + "/level"];
+    if (Number.isInteger(lv) && lv !== 0) level = lv;
+    update();
+  });
   OBR.tool.onToolChange(() => hud().catch(console.error));
   OBR.player.getMetadata().then(m => { snapOn = m[NS + "/snap"] !== false; });
   OBR.player.setMetadata({ [NS + "/level"]: 1 });
