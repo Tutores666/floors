@@ -1,4 +1,4 @@
-// หลังคาแบบหมอก: เจาะหลังคาเฉพาะส่วนที่มองลอดประตู/หน้าต่างเข้าไปเห็น
+// หลังคาแบบหมอก: เจาะหลังคาเฉพาะส่วนที่โทเคนมองเห็น (ชายคา + ลอดประตู/หน้าต่าง)
 
 const cross = (ax, ay, bx, by) => ax * by - ay * bx;
 // ระยะตามรังสีจาก o ทิศ d (ยาว 1) ไปตัดเส้น [a,b] ไม่ตัด = Infinity
@@ -8,28 +8,24 @@ function hit(o, dx, dy, [a, b]) {
   const t = cross(a.x - o.x, a.y - o.y, sx, sy) / den, u = cross(a.x - o.x, a.y - o.y, dx, dy) / den;
   return t > 0 && u >= -1e-6 && u <= 1 + 1e-6 ? t : Infinity;
 }
-// คืนรายการสี่เหลี่ยม (พิกัดโลก) ของพื้นที่หลังช่องเปิดที่ตามองเห็น
-export function seeThrough(eyes, openings, walls) {
-  const quads = [], STEP = Math.PI / 720;   // ละเอียด 0.25 องศา
-  for (const e of eyes) for (const o of openings) {
-    const [a, b] = o, a0 = Math.atan2(a.y - e.p.y, a.x - e.p.x);
-    let span = Math.atan2(b.y - e.p.y, b.x - e.p.x) - a0;
-    span = Math.atan2(Math.sin(span), Math.cos(span));
-    const n = Math.max(1, Math.ceil(Math.abs(span) / STEP));
-    let prev = null;
-    for (let k = 0; k <= n; k++) {
-      // ขยับปลายสุดเข้ามาเล็กน้อย รังสีจะได้ไม่ชนมุมกำแพงพอดี
-      const ang = a0 + span * Math.min(1 - 1e-4, Math.max(1e-4, k / n)), dx = Math.cos(ang), dy = Math.sin(ang);
-      const near = hit(e.p, dx, dy, o);
-      let far = e.r;
-      for (const w of walls) far = Math.min(far, hit(e.p, dx, dy, w));
-      const cur = near <= e.r && far >= near - 0.5
-        ? [{ x: e.p.x + dx * near, y: e.p.y + dy * near }, { x: e.p.x + dx * far, y: e.p.y + dy * far }] : null;
-      if (cur && prev) quads.push(span > 0 ? [prev[0], prev[1], cur[1], cur[0]] : [cur[0], cur[1], prev[1], prev[0]]);
-      prev = cur;
-    }
+// พื้นที่ที่ตา e = { p, r } มองเห็น (หลายเหลี่ยมพิกัดโลก): ไกลสุด r และหยุดที่กำแพง
+// ประตูเปิด/หน้าต่างถูกตัดออกจาก walls แล้ว จึงมองลอดเข้าไปได้ ส่วนชายคานอกกำแพงเห็นตามระยะ
+export function sightArea(e, walls) {
+  const near = walls.filter(([a, b]) => Math.min(a.x, b.x) <= e.p.x + e.r && Math.max(a.x, b.x) >= e.p.x - e.r
+    && Math.min(a.y, b.y) <= e.p.y + e.r && Math.max(a.y, b.y) >= e.p.y - e.r);
+  const angles = [...Array(720)].map((_, i) => i * Math.PI / 360 - Math.PI);
+  // ยิงรังสีเฉียดปลายกำแพงทั้งสองข้างด้วย ขอบเงาที่มุมจะได้คม
+  for (const s of near) for (const p of s) {
+    const a = Math.atan2(p.y - e.p.y, p.x - e.p.x);
+    angles.push(a - 1e-4, a + 1e-4);
   }
-  return quads;
+  // จัดมุมให้อยู่ในช่วง -PI..PI ก่อนเรียง
+  return angles.map(a => Math.atan2(Math.sin(a), Math.cos(a))).sort((a, b) => a - b).map(a => {
+    const dx = Math.cos(a), dy = Math.sin(a);
+    let d = e.r;
+    for (const w of near) d = Math.min(d, hit(e.p, dx, dy, w));
+    return { x: e.p.x + dx * d, y: e.p.y + dy * d };
+  });
 }
 
 const bitmaps = new Map(), cuts = new Map();
