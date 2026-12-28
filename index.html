@@ -37,7 +37,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.1", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.6", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -148,7 +148,7 @@ OBR.onReady(async () => {
     const st = stepper(lvNow, async (d, v) => { let n = v + d; if (n === 0) n += d; await OBR.player.setMetadata({ [NS + "/level"]: n }); }, floorName);
     OBR.player.onChange(() => st.show());
     p.append(card("ชั้นที่กำลังแก้", $("div", { className: "row" }, $("span", { textContent: "ผนัง ประตู หน้าต่าง รู จะเป็นของชั้นนี้" }), st.el)));
-    const tools = [["house", "กรอบ (ไม่บังคับ)"], ["poly", "กรอบเหลี่ยม"], ["wall", "กำแพง"], ["polywall", "กำแพงหลายเหลี่ยม"], ["window", "หน้าต่าง"],
+    const tools = [["house", "กรอบ (ไม่บังคับ)"], ["poly", "กรอบเหลี่ยม"], ["wall", "กำแพง"], ["polywall", "กำแพงหลายเหลี่ยม"], ["window", "กระจก/หน้าต่าง"],
       ["door", "ประตู"], ["hole", "รูพื้น"], ["stairs", "บันได"], ["trap", "หลุม/วาร์ป"], ["area", "พื้นที่ชั้น"], ["erase", "ลบ"]];
     const grid = $("div", { className: "grid" }), btns = {};
     for (const [id, label] of tools) {
@@ -159,6 +159,12 @@ OBR.onReady(async () => {
     const mark = async () => { const m = ((await OBR.tool.getActiveToolMode()) || "").split("/").pop(), on = (await OBR.tool.getActiveTool()) === TOOL; for (const [id, b] of Object.entries(btns)) b.classList.toggle("on", on && id === m); };
     mark(); OBR.tool.onToolModeChange(mark); OBR.tool.onToolChange(mark);
     p.append(card("เครื่องมือ (กดแล้ววาดบนแมพได้เลย)", grid, $("div", { className: "chip", style: "margin-top:8px", textContent: "กันเดินใช้กำแพง/ประตูเท่านั้น • แบบหลายเหลี่ยม: คลิกทีละมุม Enter = เสร็จ" })));
+    const views = [["full", "ชัด"], ["faint", "จาง"], ["none", "ซ่อน"]], seg = $("span", { style: "display:inline-flex;gap:4px" });
+    const drawViews = async () => { const cur = (await playerMeta()).lines || "full";
+      seg.replaceChildren(...views.map(([v, label]) => button(label, async () => { await setPlayer({ lines: v }); await drawViews(); }, v === cur ? "on" : ""))); };
+    await drawViews();
+    p.append(card("มุมมอง DM", $("div", { className: "row" }, $("span", { textContent: "เส้นกำแพง/ประตู" }), seg),
+      switchRow("เห็นไอคอนประตูทั้งหมด", async () => !!(await playerMeta()).doors, v => setPlayer({ doors: v }), "ของชั้นที่กำลังแก้ • กดเพื่อเปิด/ปิด")));
     p.append(card("การวาด", switchRow("ลากดูดเข้าช่องกริด", async () => (await OBR.player.getMetadata())[NS + "/snap"] !== false, v => OBR.player.setMetadata({ [NS + "/snap"]: v }))));
     const danger = (label, fn) => button(label, async b => {
       if (b.dataset.armed) { delete b.dataset.armed; b.textContent = label; b.classList.remove("on"); return fn(); }
@@ -220,7 +226,7 @@ OBR.onReady(async () => {
       switchRow("ใช้ Smoke จัดความมืด", async () => !!(await sceneMeta()).smoke, v => setScene({ smoke: v }), "ปิด = ใช้ของ House Floors"),
       $("div", { className: "row" }, $("span", { textContent: "ระยะมอง (ช่อง)" }), range),
       switchRow("นอกบ้านเห็นทั้งแมพ (ทุกโทเคน)", async () => !!(await sceneMeta()).farSight, v => setScene({ farSight: v }), "กำแพงยังบังตามปกติ • ตั้งรายตัวได้ที่แท็บชั้น")));
-    p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "หลังคาเปิดเมื่อโทเคนอยู่ในบ้าน หรือมองเห็นประตูที่เปิด/หน้าต่างในระยะมอง แล้วหมอกบังส่วนที่มองไม่ถึงตามปกติ ต้องวาดกำแพงและประตูของบ้านไว้" })));
+    p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "อยู่นอกบ้าน หลังคาจะเปิดเฉพาะส่วนที่มองลอดประตูที่เปิด/หน้าต่างเข้าไปเห็น เมื่อเข้าไปในบ้านหลังคาจะหาย ต้องวาดกำแพงและประตูของบ้านไว้" })));
     p.append(card("การเดิน", switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "DM เดินทะลุได้เสมอ")));
   });
 
