@@ -37,7 +37,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.22", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.24", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -143,7 +143,6 @@ OBR.onReady(async () => {
   if (role !== "GM") {
     await part("ชั้นของฉัน", async () => {
       panes.floor.append(switchRow("มองลงรูพื้น (เมื่ออยู่ชั้นบน)", async () => !!(await playerMeta()).look, v => setPlayer({ look: v })));
-      panes.floor.append(switchRow("ลากโทเคนแบบเรียลไทม์", async () => (await playerMeta()).live !== false, async v => { await setPlayer({ live: v }); await OBR.tool.activateTool(v ? NS + "/walk" : "rodeo.owlbear.tool/move"); }));
       panes.floor.append($("div", { className: "chip", textContent: "เดินไปที่บันได/ประตู ปุ่มจะขึ้นข้างโทเคน แตะได้เลย" }));
       panes.floor.append(switchRow("แสดงช่องระยะมอง (D&D)", async () => (await playerMeta()).cells !== false, v => setPlayer({ cells: v })));
       await tokenList(panes.floor, true);
@@ -170,8 +169,7 @@ OBR.onReady(async () => {
       await OBR.viewport.animateToBounds({ min, max, width: max.x - min.x, height: max.y - min.y, center: { x: (min.x + max.x) / 2, y: (min.y + max.y) / 2 } });
     };
     panes.floor.append(card("ระยะมอง", switchRow("แสดงช่องระยะมอง (D&D)", async () => (await playerMeta()).cells !== false, v => setPlayer({ cells: v }))));
-    panes.floor.append(card("เดินและประตู", switchRow("ลากโทเคนแบบเรียลไทม์", async () => (await playerMeta()).live !== false, async v => { await setPlayer({ live: v }); await OBR.tool.activateTool(v ? NS + "/walk" : "rodeo.owlbear.tool/move"); }),
-      $("div", { className: "chip", style: "margin-top:8px;white-space:normal", textContent: "คลิกซ้ายประตู = เปิด/ปิด • คลิกขวาที่ไอคอนประตู = เมนูล็อก/ปลดล็อก • Shift+คลิกซ้าย = ล็อก/ปลดล็อกทันที" })));
+    panes.floor.append(card("เดินและประตู", $("div", { className: "chip", style: "margin-top:8px;white-space:normal", textContent: "แตะไอคอนประตู = เปิด/ปิด • คลิกขวาที่ไอคอนประตู = เมนูล็อก/ปลดล็อก" })));
     panes.floor.append(card("มุมมองชั้นของ DM",
       $("div", { className: "row" }, $("span", { textContent: "ชั้นที่ดู" }), view.el),
       switchRow("โฟกัสชั้นที่ดูอยู่", async () => (await playerMeta()).focus !== false, v => setPlayer({ focus: v })),

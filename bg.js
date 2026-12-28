@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed } from "./house.js";
 import { sightArea, cutRoof } from "./roof.js";
 
-const VERSION = "3.22";
+const VERSION = "3.24";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true;
@@ -531,7 +531,7 @@ async function pressSelected(selection) {
   const [hit] = await OBR.scene.local.getItems(i => selection.includes(i.id) && !!meta(i).button);
   if (!hit) return;
   // โหมดเดินรับคลิกซ้ายเอง การเลือกปุ่มในโหมดนี้คือคลิกขวาเพื่อเปิดเมนู
-  if ((await OBR.tool.getActiveTool()) === WALK) return;
+  if ((await OBR.tool.getActiveToolMode()) === WALK + "/move") return;
   await OBR.player.deselect([hit.id]);
   await press(meta(hit).button);
 }
@@ -648,9 +648,9 @@ async function hud() {
     url: new URL("./index.html?hud=1", location.href).href });
 }
 
-const WALK = NS + "/walk";
+const WALK = NS + "/walk", MOVE = "rodeo.owlbear.tool/move";
+const LIVE_MOVE = false;   // ปิดโหมดเดินเรียลไทม์: ใช้เครื่องมือย้ายปกติของ Owlbear ตรงๆ (ไม่มีโหมด/ปุ่มพิเศษ)   // โหมดเดินเรียลไทม์เป็นโหมดหนึ่งของเครื่องมือย้ายปกติ ไม่มีเครื่องมือแยกบนแถบ
 async function createWalkTool() {
-  await OBR.tool.create({ id: WALK, icons: [{ icon: icon("move"), label: "ย้าย (เรียลไทม์)" }], defaultMode: WALK + "/move" });
   const begin = async (d, e) => {
     if (e.transformer) return;
     const [items, role, me, dpi, sm, pm] = await Promise.all([OBR.scene.items.getItems(), OBR.player.getRole(), OBR.player.getId(),
@@ -676,7 +676,8 @@ async function createWalkTool() {
     if (Date.now() - sentAt > 100) { sentAt = Date.now(); share({ id: d.id, pos: next }); }
     update();
   };
-  await OBR.tool.createMode({ id: WALK + "/move", icons: [{ icon: icon("move"), label: "ย้าย", filter: { activeTools: [WALK] } }],
+  if (LIVE_MOVE) {
+  await OBR.tool.createMode({ id: WALK + "/move", icons: [{ icon: icon("move"), label: "ย้าย (เรียลไทม์)", filter: { activeTools: [MOVE] } }],
     cursors: [{ cursor: "default" }],
     preventDrag: { target: [{ key: "layer", value: "CHARACTER", operator: "!=", coordinator: "||" }, { key: "type", value: "IMAGE", operator: "!=" }] },
     onToolDragStart: (_, e) => { const d = walk = {}; d.ready = begin(d, e).catch(console.error); },
@@ -715,15 +716,20 @@ async function createWalkTool() {
       return !hit;   // ไม่ใช่ปุ่ม = เลือกของตามปกติ
     },
   });
+  }
   // คลิกขวาที่ไอคอนประตู = เมนูล็อก/ปลดล็อก
   await OBR.contextMenu.create({ id: NS + "/button-lock",
     icons: [{ icon: icon("ctx-lock"), label: "ล็อก / ปลดล็อกประตู", filter: { roles: ["GM"], every: [{ key: ["metadata", NS, "button", "door"], value: true }] } }],
     onClick: c => (async () => { for (const id of new Set(c.items.map(i => meta(i).button.target))) await toggleLock(id); await OBR.player.deselect(c.items.map(i => i.id)); })().catch(console.error) });
 }
 
+// เลือกเครื่องมือย้ายปกติของ Owlbear แล้วสลับเข้าโหมดเรียลไทม์ให้อัตโนมัติ (ผู้ใช้เห็นเป็นเครื่องมือย้ายเดิม)
 async function useLiveMove(tool) {
+  if (!LIVE_MOVE) return;
   if ((await OBR.player.getMetadata())[NS]?.live === false) return;
-  if (tool === undefined || /owlbear.*\/move$/.test(tool)) await OBR.tool.activateTool(WALK);
+  const t = tool ?? await OBR.tool.getActiveTool();
+  if (t !== MOVE && !/owlbear.*\/move$/.test(t || "")) return;
+  if ((await OBR.tool.getActiveToolMode()) !== WALK + "/move") await OBR.tool.activateMode(MOVE, WALK + "/move");
 }
 async function createTools() {
   const only = { activeTools: [TOOL] };
