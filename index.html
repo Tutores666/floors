@@ -30,17 +30,14 @@ input[type=number]{width:64px}
 .err{color:var(--bad);font-size:12px;margin:4px 0}
 pre{white-space:pre-wrap;font-size:11px;background:#10131d;border-radius:8px;padding:8px;margin:6px 0 0}
 details summary{cursor:pointer;color:var(--mute);margin:6px 0}
-body.stairs{background:transparent;overflow:hidden}
-.pop{display:flex;gap:8px;justify-content:center;padding:6px}
-.pop button{width:76px;height:80px;border-radius:18px;border:2px solid #fff;background:#1b1e2bf2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-weight:700;font-size:13px}
-.pop svg{width:26px;height:26px}
 body.hud{background:transparent;overflow:hidden}
 .hudbar{display:inline-block;padding:7px 14px;border-radius:999px;background:#1b1e2bf0;border:1px solid var(--line);font-size:12px;white-space:nowrap}
 </style>
 <div id="app">กำลังโหลด…</div>
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
-const NS = "local.house-floors2", VERSION = "2.7", TOOL = NS + "/tool", app = document.getElementById("app");
+import { findHouses, houseById, houseOfToken, houseId, setFloor } from "./house.js";
+const NS = "local.house-floors2", VERSION = "3.1", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -57,46 +54,7 @@ window.addEventListener("unhandledrejection", e => fail("ผิดพลาด",
 window.addEventListener("error", e => fail("ผิดพลาด", e.error || { message: e.message }));
 const part = async (name, fn) => { try { await fn(); } catch (e) { fail(name, e); } };
 
-function housePts(h) {
-  return h.type === "CURVE" ? h.points.map(v => ({ x: h.position.x + v.x * h.scale.x, y: h.position.y + v.y * h.scale.y }))
-    : [[0,0],[1,0],[1,1],[0,1]].map(([x, y]) => ({ x: h.position.x + x * h.width * h.scale.x, y: h.position.y + y * h.height * h.scale.y }));
-}
-function polyHas(pts, p) {
-  let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const a = pts[i], b = pts[j];
-    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x-a.x)*(p.y-a.y)/(b.y-a.y) + a.x) inside = !inside;
-  }
-  return inside;
-}
-function bestHouse(b, houses) {
-  let best = null, bestScore = 0;
-  for (const h of houses) {
-    const pts = housePts(h), xs = pts.map(p => p.x), ys = pts.map(p => p.y);
-    const w = Math.min(b.max.x, Math.max(...xs)) - Math.max(b.min.x, Math.min(...xs));
-    const t = Math.min(b.max.y, Math.max(...ys)) - Math.max(b.min.y, Math.min(...ys));
-    const score = (w > 0 && t > 0 ? w * t : 0) + (polyHas(pts, b.center) ? 1e12 : 0);
-    if (score > bestScore) { best = h; bestScore = score; }
-  }
-  return best;
-}
-// ชั้น 1 = โทเคนปกติ / ชั้นอื่น = ตัวจริงโปร่งใส แล้วเก็บรูปเดิมไว้ให้คนชั้นเดียวกันเห็นสำเนา
-function setFloor(item, house, lv) {
-  const { up, ...rest } = meta(item);
-  if (lv === 1) { if (up) { item.image = up.image; item.text = up.text; item.metadata[NS] = rest; } return; }
-  const saved = up || { image: { ...item.image }, text: JSON.parse(JSON.stringify(item.text)) };
-  item.metadata[NS] = { ...rest, up: { ...saved, house, level: lv } };
-  item.image = { ...saved.image, url: new URL("./clear.png", location.href).href, mime: "image/png" };
-  item.text.plainText = ""; item.text.richText = [];
-}
 const tokenName = i => meta(i).up?.text?.plainText || i.text?.plainText || i.name || "โทเคน";
-async function floorsOf(all, houseId) {   // ชั้นที่บ้านหลังนี้มี (รวมชั้น 1)
-  const houses = all.filter(i => meta(i).wall === "house"), lv = new Set([1]);
-  for (const f of all.filter(i => meta(i).floor !== undefined))
-    if (bestHouse(await OBR.scene.items.getItemBounds([f.id]), houses)?.id === houseId) lv.add(meta(f).floor);
-  return [...lv].sort((a, b) => a - b);
-}
-const houseOfToken = (all, t) => meta(t).up?.house || all.filter(i => meta(i).wall === "house").find(h => polyHas(housePts(h), t.position))?.id;
 const stepper = (get, set, fmt = v => v) => {
   const val = $("b", { style: "min-width:84px;text-align:center" });
   const show = async () => { val.textContent = fmt(await get()); };
@@ -123,7 +81,7 @@ OBR.onReady(async () => {
   // ── แถบสถานะเล็กๆ ขณะเปิดเครื่องมือ ──
   if (q.get("hud")) {
     document.body.className = "hud";
-    const names = { house: "ลากกรอบบ้าน", poly: "กรอบหลายเหลี่ยม", wall: "กำแพง", polywall: "กำแพงหลายเหลี่ยม", window: "หน้าต่าง", door: "ประตู", hole: "รูพื้น", stairs: "บันได", erase: "ลบ" };
+    const names = { house: "ลากกรอบบ้าน (ไม่บังคับ)", poly: "กรอบหลายเหลี่ยม", wall: "กำแพง", polywall: "กำแพงหลายเหลี่ยม", window: "หน้าต่าง", door: "ประตู", hole: "รูพื้น", stairs: "บันได", trap: "หลุม/วาร์ป", area: "พื้นที่ชั้น", erase: "ลบ" };
     const draw = async () => {
       const pm = await OBR.player.getMetadata(), lv = pm[NS + "/level"] ?? 1;
       const mode = ((await OBR.tool.getActiveToolMode()) || "").split("/").pop();
@@ -131,30 +89,6 @@ OBR.onReady(async () => {
     };
     await draw();
     OBR.player.onChange(draw); OBR.tool.onToolModeChange(draw);
-    return;
-  }
-
-  // ── ไอคอนเหนือโทเคน: ขึ้น/ลงบันได และเปิด/ปิดประตู ──
-  if (q.get("token")) {
-    document.body.className = "stairs";
-    const tags = q.get("levels").split(","), box = $("div", { className: "pop" });
-    q.get("stairs").split(",").forEach((id, k) => {
-      const tag = tags[k];
-      if (tag === "open" || tag === "close") {
-        box.append(button("", () => edit([id], i => { i.metadata[NS] = { ...meta(i), open: !meta(i).open }; })));
-        box.lastChild.innerHTML = `<span style="font-size:24px">🚪</span>${tag === "open" ? "เปิด" : "ปิด"}`;
-        return;
-      }
-      const go = button("", async () => {
-        const [stair] = await OBR.scene.items.getItems([id]), to = meta(stair).to;
-        await edit([q.get("token")], i => { setFloor(i, to.house, to.level); i.position = { x: to.x, y: to.y }; });
-      });
-      const up = Number(tag) > 1 || (Number(tag) === 1 && false);
-      go.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h5v-5h5v-5h5V6h3"/></svg>${Number(tag) < 0 ? "B" + -tag : tag + "F"}`;
-      go.title = "ไป" + floorName(Number(tag));
-      box.append(go);
-    });
-    app.replaceChildren(box);
     return;
   }
 
@@ -178,14 +112,16 @@ OBR.onReady(async () => {
       const mine = ++ver;   // วาดซ้อนกันได้ ให้เฉพาะรอบล่าสุดเท่านั้นที่เขียนลงจอ (กันรายการค้างของเก่า/ซ้ำ)
       const all = await OBR.scene.items.getItems();
       const list = all.filter(i => i.layer === "CHARACTER" && i.type === "IMAGE" && (!onlyMine || (meta(i).owner || i.createdUserId) === me));
+      const houses = await findHouses(OBR, all);
       const rows = [];
       for (const t of list) {
-        const house = houseOfToken(all, t), lvls = house ? await floorsOf(all, house) : [1];
+        const found = houseOfToken(houses, t), house = houseId(found), lvls = found?.levels || [1];
         const cur = meta(t).up?.level ?? 1, idx = lvls.indexOf(cur);
         const move = lv => button(lv > cur ? "ขึ้น" : "ลง", () => edit([t.id], i => setFloor(i, house, lv)));
         rows.push($("div", { className: "tok" }, $("span", { className: "name", textContent: tokenName(t) }), $("span", { className: "chip", textContent: floorName(cur) }),
           button("เลือก", () => OBR.player.select([t.id])),
           idx >= 0 && lvls[idx + 1] != null ? move(lvls[idx + 1]) : null, idx > 0 ? move(lvls[idx - 1]) : null,
+          role === "GM" ? button("เห็นทั้งแมพ", () => edit([t.id], i => { i.metadata[NS] = { ...meta(i), far: !meta(i).far }; }), meta(t).far ? "on" : "") : null,
           role === "GM" ? button("มุมมอง", () => setPlayer({ preview: t.id })) : null));
       }
       if (mine !== ver) return;
@@ -199,7 +135,7 @@ OBR.onReady(async () => {
   if (role !== "GM") {
     await part("ชั้นของฉัน", async () => {
       panes.floor.append(switchRow("มองลงรูพื้น (เมื่ออยู่ชั้นบน)", async () => !!(await playerMeta()).look, v => setPlayer({ look: v })));
-      panes.floor.append($("div", { className: "chip", textContent: "ขึ้น/ลง: เดินไปที่บันได ไอคอนจะเด้งเหนือโทเคน" }));
+      panes.floor.append($("div", { className: "chip", textContent: "เดินไปที่บันได/ประตู ปุ่มจะขึ้นข้างโทเคน แตะได้เลย" }));
       await tokenList(panes.floor, true);
     });
     show("floor");
@@ -212,8 +148,8 @@ OBR.onReady(async () => {
     const st = stepper(lvNow, async (d, v) => { let n = v + d; if (n === 0) n += d; await OBR.player.setMetadata({ [NS + "/level"]: n }); }, floorName);
     OBR.player.onChange(() => st.show());
     p.append(card("ชั้นที่กำลังแก้", $("div", { className: "row" }, $("span", { textContent: "ผนัง ประตู หน้าต่าง รู จะเป็นของชั้นนี้" }), st.el)));
-    const tools = [["house", "กรอบบ้าน"], ["poly", "กรอบหลายเหลี่ยม"], ["wall", "กำแพง"], ["polywall", "กำแพงหลายเหลี่ยม"], ["window", "หน้าต่าง"],
-      ["door", "ประตู"], ["hole", "รูพื้น"], ["stairs", "บันได"], ["erase", "ลบ"]];
+    const tools = [["house", "กรอบ (ไม่บังคับ)"], ["poly", "กรอบเหลี่ยม"], ["wall", "กำแพง"], ["polywall", "กำแพงหลายเหลี่ยม"], ["window", "หน้าต่าง"],
+      ["door", "ประตู"], ["hole", "รูพื้น"], ["stairs", "บันได"], ["trap", "หลุม/วาร์ป"], ["area", "พื้นที่ชั้น"], ["erase", "ลบ"]];
     const grid = $("div", { className: "grid" }), btns = {};
     for (const [id, label] of tools) {
       const b = button("", async () => { await OBR.tool.activateTool(TOOL); await OBR.tool.activateMode(TOOL, `${TOOL}/${id}`); }, "tool");
@@ -222,7 +158,7 @@ OBR.onReady(async () => {
     }
     const mark = async () => { const m = ((await OBR.tool.getActiveToolMode()) || "").split("/").pop(), on = (await OBR.tool.getActiveTool()) === TOOL; for (const [id, b] of Object.entries(btns)) b.classList.toggle("on", on && id === m); };
     mark(); OBR.tool.onToolModeChange(mark); OBR.tool.onToolChange(mark);
-    p.append(card("เครื่องมือ (กดแล้ววาดบนแมพได้เลย)", grid, $("div", { className: "chip", style: "margin-top:8px", textContent: "กรอบหลายเหลี่ยม/กำแพงหลายเหลี่ยม: คลิกทีละมุม Enter = เสร็จ" })));
+    p.append(card("เครื่องมือ (กดแล้ววาดบนแมพได้เลย)", grid, $("div", { className: "chip", style: "margin-top:8px", textContent: "กันเดินใช้กำแพง/ประตูเท่านั้น • แบบหลายเหลี่ยม: คลิกทีละมุม Enter = เสร็จ" })));
     p.append(card("การวาด", switchRow("ลากดูดเข้าช่องกริด", async () => (await OBR.player.getMetadata())[NS + "/snap"] !== false, v => OBR.player.setMetadata({ [NS + "/snap"]: v }))));
     const danger = (label, fn) => button(label, async b => {
       if (b.dataset.armed) { delete b.dataset.armed; b.textContent = label; b.classList.remove("on"); return fn(); }
@@ -240,15 +176,15 @@ OBR.onReady(async () => {
   // ───────── DM · แท็บชั้น ─────────
   await part("แท็บชั้น", async () => {
     const p = panes.floor, num = $("input", { type: "number", value: 2 }), goal = $("input", { type: "number", value: 2 });
-    p.append(card("รูปชั้น (วางรูปให้ซ้อนบนกรอบบ้านก่อน)",
+    p.append(card("รูปชั้น (วางรูปให้ซ้อนตรงตัวบ้านบนแมพ)",
       $("div", { className: "row" }, $("span", { textContent: "เลขชั้น (ติดลบ = ใต้ดิน)" }), num),
       button("ตั้งรูปที่เลือกเป็นชั้นนี้", async () => {
         const lv = Number(num.value);
         if (!Number.isInteger(lv) || lv === 0 || lv === 1) throw new Error("ใส่ 2, 3, ... หรือ -1, -2, ... (ชั้น 1 คือแมพเมือง)");
-        const ids = await selected(), all = await OBR.scene.items.getItems();
+        const ids = await selected();
         await edit(ids, i => { i.metadata[NS] = { floor: lv }; i.visible = false; i.locked = true; });
-        const target = bestHouse(await OBR.scene.items.getItemBounds([ids[0]]), all.filter(i => meta(i).wall === "house"));
-        notify(target ? `ตั้งเป็น${floorName(lv)}ของกรอบบ้านที่ซ้อนกันแล้ว` : "ตั้งแล้ว แต่รูปนี้ไม่ซ้อนกับกรอบบ้านหลังไหน ลากกรอบบ้านทับก่อน", target ? "SUCCESS" : "WARNING");
+        const houses = await findHouses(OBR, await OBR.scene.items.getItems()), target = houseById(houses, ids[0]);
+        notify(`ตั้งเป็น${floorName(lv)}แล้ว บ้านหลังนี้มีชั้น: ${target.levels.map(floorName).join(", ")}`, "SUCCESS");
       }), " ",
       button("ตั้งเป็นหลังคา", async () => edit(await selected(), i => { i.metadata[NS] = { roof: true }; i.visible = false; i.locked = true; })), " ",
       button("ล้างค่า", async () => edit(await selected(), i => { delete i.metadata[NS]; i.visible = true; i.locked = false; })),
@@ -258,10 +194,10 @@ OBR.onReady(async () => {
       if (!Number.isInteger(lv) || lv === 0) throw new Error("ใส่เลขชั้น เช่น 1, 2 หรือ -1");
       const all = await OBR.scene.items.getItems(), [t] = all.filter(i => ids.includes(i.id) && i.layer === "CHARACTER" && i.type === "IMAGE");
       if (!t) throw new Error("เลือกโทเคนก่อน");
-      const house = houseOfToken(all, t);
+      const found = houseOfToken(await findHouses(OBR, all), t), house = houseId(found);
       if (lv !== 1) {
-        if (!house) throw new Error("โทเคนไม่ได้อยู่ในกรอบบ้าน");
-        if (!(await floorsOf(all, house)).includes(lv)) throw new Error(`บ้านนี้ยังไม่มีรูป${floorName(lv)} (ตั้งรูปชั้นก่อน)`);
+        if (!house) throw new Error("โทเคนไม่ได้อยู่ในตัวบ้าน");
+        if (!found.levels.includes(lv)) throw new Error(`บ้านนี้ยังไม่มีรูป${floorName(lv)} (ตั้งรูปชั้นก่อน)`);
       }
       await edit([t.id], i => setFloor(i, house, lv));
     }))));
@@ -282,10 +218,9 @@ OBR.onReady(async () => {
     p.append(card("ความมืด",
       switchRow("เปิดความมืด (หมอก)", () => OBR.scene.fog.getFilled(), v => OBR.scene.fog.setFilled(v)),
       switchRow("ใช้ Smoke จัดความมืด", async () => !!(await sceneMeta()).smoke, v => setScene({ smoke: v }), "ปิด = ใช้ของ House Floors"),
-      $("div", { className: "row" }, $("span", { textContent: "ระยะมอง (ช่อง)" }), range)));
-    p.append(card("เมื่อผู้เล่นอยู่นอกบ้าน",
-      switchRow("เห็นหลังคา+หลังบ้าน", async () => (await sceneMeta()).outside === "roof", v => setScene({ outside: v ? "roof" : "block" }), "ปิด = บ้านบังแมพ"),
-      $("div", { className: "chip", style: "white-space:normal", textContent: "ต้องตั้งรูปหลังคาของบ้านก่อน (แท็บชั้น) บ้านที่ยังไม่มีหลังคาจะบังแมพเหมือนเดิม ในบ้านระบบมองเห็นยังทำงานปกติ" })));
+      $("div", { className: "row" }, $("span", { textContent: "ระยะมอง (ช่อง)" }), range),
+      switchRow("นอกบ้านเห็นทั้งแมพ (ทุกโทเคน)", async () => !!(await sceneMeta()).farSight, v => setScene({ farSight: v }), "กำแพงยังบังตามปกติ • ตั้งรายตัวได้ที่แท็บชั้น")));
+    p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "หลังคาเปิดเมื่อโทเคนอยู่ในบ้าน หรือมองเห็นประตูที่เปิด/หน้าต่างในระยะมอง แล้วหมอกบังส่วนที่มองไม่ถึงตามปกติ ต้องวาดกำแพงและประตูของบ้านไว้" })));
     p.append(card("การเดิน", switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "DM เดินทะลุได้เสมอ")));
   });
 
