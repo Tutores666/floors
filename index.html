@@ -37,7 +37,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.14", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.18", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -113,6 +113,7 @@ OBR.onReady(async () => {
       const all = await OBR.scene.items.getItems();
       const list = all.filter(i => i.layer === "CHARACTER" && i.type === "IMAGE" && (!onlyMine || (meta(i).owner || i.createdUserId) === me));
       const houses = await findHouses(OBR, all);
+      const ft = (await OBR.scene.grid.getScale()).parsed.multiplier || 5;
       const rows = [];
       for (const t of list) {
         const found = houseOfToken(houses, t), house = houseId(found), lvls = found?.levels || [1];
@@ -121,8 +122,8 @@ OBR.onReady(async () => {
         rows.push($("div", { className: "tok" }, $("span", { className: "name", textContent: tokenName(t) }), $("span", { className: "chip", textContent: floorName(cur) }),
           button("เลือก", () => OBR.player.select([t.id])),
           idx >= 0 && lvls[idx + 1] != null ? move(lvls[idx + 1]) : null, idx > 0 ? move(lvls[idx - 1]) : null,
-          role === "GM" ? $("input", { type: "number", min: 1, value: meta(t).range || "", placeholder: "ระยะ", title: "ระยะมองของโทเคนนี้ (ช่อง) เว้นว่าง = ใช้ค่ากลางในแท็บหมอก", style: "width:56px",
-            onchange: e => edit([t.id], i => { const d = { ...meta(i) }, v = Number(e.target.value); if (v > 0) d.range = v; else delete d.range; i.metadata[NS] = d; }) }) : null,
+          role === "GM" ? $("input", { type: "number", min: 1, value: meta(t).range ? meta(t).range * ft : "", placeholder: "ft", title: "ระยะมองของโทเคนนี้ (ฟุตตามสเกลกริด) เว้นว่าง = ใช้ค่ากลางในแท็บหมอก", style: "width:56px",
+            onchange: e => edit([t.id], i => { const d = { ...meta(i) }, v = Number(e.target.value); if (v > 0) d.range = v / ft; else delete d.range; i.metadata[NS] = d; }) }) : null,
           role === "GM" ? button("เห็นทั้งแมพ", () => edit([t.id], i => { i.metadata[NS] = { ...meta(i), far: !meta(i).far }; }), meta(t).far ? "on" : "") : null,
           role === "GM" ? button("ไปดู", async () => {
             await OBR.player.setMetadata({ [NS + "/level"]: cur });
@@ -142,6 +143,7 @@ OBR.onReady(async () => {
   if (role !== "GM") {
     await part("ชั้นของฉัน", async () => {
       panes.floor.append(switchRow("มองลงรูพื้น (เมื่ออยู่ชั้นบน)", async () => !!(await playerMeta()).look, v => setPlayer({ look: v })));
+      panes.floor.append(button("โหมดเดิน (อัปเดตสดขณะลาก)", () => OBR.tool.activateTool(NS + "/walk")));
       panes.floor.append($("div", { className: "chip", textContent: "เดินไปที่บันได/ประตู ปุ่มจะขึ้นข้างโทเคน แตะได้เลย" }));
       await tokenList(panes.floor, true);
     });
@@ -166,6 +168,8 @@ OBR.onReady(async () => {
       const b = box(best), max = { x: b.x1 + best.levels.length * (b.x1 - b.x0 + dpi), y: b.y1 }, min = { x: b.x0, y: b.y0 };
       await OBR.viewport.animateToBounds({ min, max, width: max.x - min.x, height: max.y - min.y, center: { x: (min.x + max.x) / 2, y: (min.y + max.y) / 2 } });
     };
+    panes.floor.append(card("เดินและประตู", button("โหมดเดิน (อัปเดตสดขณะลาก)", () => OBR.tool.activateTool(NS + "/walk")),
+      $("div", { className: "chip", style: "margin-top:8px;white-space:normal", textContent: "คลิกซ้ายประตู = เปิด/ปิด • คลิกขวาที่ไอคอนประตู = เมนูล็อก/ปลดล็อก • Shift+คลิกซ้าย = ล็อก/ปลดล็อกทันที" })));
     panes.floor.append(card("มุมมองชั้นของ DM",
       $("div", { className: "row" }, $("span", { textContent: "ชั้นที่ดู" }), view.el),
       switchRow("โฟกัสชั้นที่ดูอยู่", async () => (await playerMeta()).focus !== false, v => setPlayer({ focus: v })),
@@ -193,7 +197,7 @@ OBR.onReady(async () => {
       seg.replaceChildren(...views.map(([v, label]) => button(label, async () => { await setPlayer({ lines: v }); await drawViews(); }, v === cur ? "on" : ""))); };
     await drawViews();
     p.append(card("มุมมอง DM", $("div", { className: "row" }, $("span", { textContent: "เส้นกำแพง/ประตู" }), seg),
-      switchRow("เห็นไอคอนประตูทั้งหมด", async () => !!(await playerMeta()).doors, v => setPlayer({ doors: v }), "ของชั้นที่ดูอยู่ • คลิก = เปิด/ปิด • คลิกขวา = ล็อก"),
+      switchRow("เห็นไอคอนประตูทั้งหมด", async () => !!(await playerMeta()).doors, v => setPlayer({ doors: v }), "ของชั้นที่ดูอยู่ • ปุ่มประตู = เปิด/ปิด • ปุ่มกุญแจ = ล็อก"),
         switchRow("ล็อกเส้น (กันลากโดน)", async () => !!(await playerMeta()).lockLines, v => setPlayer({ lockLines: v }), "ปิดล็อกจึงคลิกขวาตั้งค่าเส้นได้")));
     p.append(card("การวาด", switchRow("ลากดูดเข้าช่องกริด", async () => (await OBR.player.getMetadata())[NS + "/snap"] !== false, v => OBR.player.setMetadata({ [NS + "/snap"]: v }))));
     const danger = (label, fn) => button(label, async b => {
@@ -249,12 +253,22 @@ OBR.onReady(async () => {
 
   // ───────── DM · แท็บหมอก ─────────
   await part("แท็บหมอก", async () => {
-    const p = panes.fog, range = $("input", { type: "number", value: (await sceneMeta()).range || 30 });
-    range.onchange = () => setScene({ range: Number(range.value) });
+    const ft = (await OBR.scene.grid.getScale()).parsed.multiplier || 5;
+    const p = panes.fog, range = $("input", { type: "number", value: ((await sceneMeta()).range || 12) * ft });
+    range.onchange = () => setScene({ range: Number(range.value) / ft });
+    const meta0 = await sceneMeta();
+    const choice = (label, key, opts) => {
+      const seg = $("span", { style: "display:inline-flex;gap:4px" });
+      const draw = cur => seg.replaceChildren(...opts.map(([v, text]) => button(text, async () => { await setScene({ [key]: v }); draw(v); }, v === cur ? "on" : "")));
+      draw(meta0[key] ?? opts[0][0]);
+      return $("div", { className: "row" }, $("span", { textContent: label }), seg);
+    };
     p.append(card("ความมืด",
       switchRow("เปิดความมืด (หมอก)", () => OBR.scene.fog.getFilled(), v => OBR.scene.fog.setFilled(v)),
       switchRow("ใช้ Smoke จัดความมืด", async () => !!(await sceneMeta()).smoke, v => setScene({ smoke: v }), "ปิด = ใช้ของ House Floors"),
-      $("div", { className: "row" }, $("span", { textContent: "ระยะมองค่ากลาง (ช่อง)" }), range),
+      $("div", { className: "row" }, $("span", { textContent: "ระยะมองค่ากลาง (ft)" }), range),
+      choice("อยู่นอกบ้าน (ทุกคน)", "behindBlock", [[false, "เห็นหลังบ้าน"], [true, "บ้านบัง"]]),
+      choice("รูปทรงระยะมอง", "shape", [["square", "ช่อง D&D"], ["circle", "วงกลม"]]),
       switchRow("ผู้เล่นแชร์สายตากัน", async () => !!(await sceneMeta()).shared, v => setScene({ shared: v }), "ปิด = ต่างคนต่างเห็น • เปิด = เห็นรวมกันทั้งทีม (เฉพาะชั้นเดียวกัน)"),
       switchRow("นอกบ้านเห็นทั้งแมพ (ทุกโทเคน)", async () => !!(await sceneMeta()).farSight, v => setScene({ farSight: v }), "กำแพงยังบังตามปกติ • ตั้งรายตัวได้ที่แท็บชั้น")));
     p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "อยู่นอกบ้าน หลังคาจะเปิดเฉพาะส่วนที่มองลอดประตูที่เปิด/หน้าต่างเข้าไปเห็น เมื่อเข้าไปในบ้านหลังคาจะหาย ต้องวาดกำแพงและประตูของบ้านไว้" })));

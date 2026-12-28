@@ -19,10 +19,11 @@ export function sightArea(e, walls) {
     const a = Math.atan2(p.y - e.p.y, p.x - e.p.x);
     angles.push(a - 1e-4, a + 1e-4);
   }
+  if (e.square) for (const a of [1, 3, -1, -3]) angles.push(a * Math.PI / 4);
   // จัดมุมให้อยู่ในช่วง -PI..PI ก่อนเรียง
   return angles.map(a => Math.atan2(Math.sin(a), Math.cos(a))).sort((a, b) => a - b).map(a => {
     const dx = Math.cos(a), dy = Math.sin(a);
-    let d = e.r;
+    let d = e.square ? e.r / Math.max(Math.abs(dx), Math.abs(dy)) : e.r;
     for (const w of near) d = Math.min(d, hit(e.p, dx, dy, w));
     return { x: e.p.x + dx * d, y: e.p.y + dy * d };
   });
