@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof } from "./roof.js";
 
-const VERSION = "3.39";
+const VERSION = "3.42";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -176,6 +176,7 @@ async function render() {
   let [items, role, me, pm, sm, dpi, party, selection] = fresh || frame;
   const local = dragging && drawn ? drawn : await OBR.scene.local.getItems(i => meta(i).ours);
   const lines = pm[NS]?.lines || "full", allDoors = !!pm[NS]?.doors, look = !!pm[NS]?.look, smoke = !!sm[NS]?.smoke, preview = role === "GM" ? pm[NS]?.preview : null;
+  const rest = new Map(items.map(i => [i.id, `${Math.round(i.position.x)},${Math.round(i.position.y)}`]));   // ตำแหน่งที่บันทึกจริง (ไม่รวมระหว่างลาก)
   const moves = new Map([...remotes].map(([id, r]) => [id, r.pos]));   // ตำแหน่งระหว่างลาก
   if (walk?.pos) for (const m of walk.group) moves.set(m.id, { x: m.start.x + walk.pos.x - walk.start.x, y: m.start.y + walk.pos.y - walk.start.y });
   const live = moves.size > 0;
@@ -273,7 +274,7 @@ async function render() {
   const grips = new Map();   // id โทเคนจริง -> id ตัวจับ
   const ghost = t => {
     const u = meta(t).up, look = { image: u.image, text: u.text, grid: u.grid || t.grid };
-    if (!canMove(t)) return out.push(copy(`ghost-${t.id}-${u.image.url}`, t, { ...look, layer: "NOTE", attachedTo: t.id }));
+    if (!canMove(t)) return out.push(copy(`ghost-${t.id}-${u.image.url}-${rest.get(t.id)}`, t, { ...look, layer: "NOTE", attachedTo: t.id }));
     if (grips.has(t.id)) return;
     const key = `ghost-${t.id}-grip-${u.image.url}-${t.scale.x},${t.scale.y},${t.rotation}-${u.text?.plainText || ""}`;
     const item = copy(key, t, { ...look, layer: "ATTACHMENT", zIndex: 1000, disableAutoZIndex: true, attachedTo: undefined, visible: true });
@@ -304,7 +305,7 @@ async function render() {
       const lv = meta(t).up?.level ?? 1;
       if (lv !== level) continue;   // ชั้นอื่นไม่วาด
       if (meta(t).up) ghost(t);
-      else if (within(t)) out.push(copy(`same-${t.id}-${t.image.url}`, t, { layer: "NOTE", attachedTo: t.id }));
+      else if (within(t)) out.push(copy(`same-${t.id}-${t.image.url}-${rest.get(t.id)}`, t, { layer: "NOTE", attachedTo: t.id }));
     }
   } else if (gm) tokens.filter(t => meta(t).up).forEach(ghost);
   else if (up) {
@@ -457,7 +458,7 @@ async function render() {
   // ชายคาที่ยื่นออกมาต้องไม่ซ่อนของที่อยู่นอกกำแพง: วาดโทเคนและประตูที่มองเห็นทับบนหลังคา
   for (const h of roofed) {
     for (const t of tokens) if (!meta(t).up && t.visible !== false && h.has(t.position) && !indoors(h, t.position) && (viewers.some(m => m.id === t.id) || sees(t.position)))
-      out.push(copy(`eave-${topLayer}-${t.id}-${t.image.url}`, t, { layer: topLayer, attachedTo: t.id }));
+      out.push(copy(`eave-${topLayer}-${t.id}-${t.image.url}-${rest.get(t.id)}`, t, { layer: topLayer, attachedTo: t.id }));
     for (const i of walls1) if (meta(i).wall === "door" && meta(i).level === 1) for (const [a, b] of edges(points(i)))
       if (h.has(along(a, b, 0.5), dpi * 0.5) && sees(along(a, b, 0.5)))
         out.push(buildCurve().points([a, b]).tension(0).closed(false).strokeColor(COLORS.door).strokeWidth(10).layer(topLayer).zIndex(1001).disableAutoZIndex(true).locked(true).disableHit(true)
@@ -481,7 +482,7 @@ async function render() {
       const reach = reachOf(t, rangeOf(t)), radius = square ? reach * 1.45 : reach;
       out.push(buildLight().position(t.position).attachedTo(grips.get(t.id) ?? t.id).disableAttachmentBehavior(["ROTATION", "VISIBLE", "LOCKED"])
         .sourceRadius(dpi * 0.15).attenuationRadius(radius).falloff(0.02).lightType("PRIMARY")
-        .metadata({ [NS]: { ours: true, key: `light-${t.id}-${Math.round(radius)}-${grips.get(t.id) ?? ""}` } }).build());
+        .metadata({ [NS]: { ours: true, lamp: t.id, key: `light-${t.id}-${Math.round(radius)}-${grips.get(t.id) ?? ""}-${rest.get(t.id)}` } }).build());
     }
     if (square) for (const seg of squareOutline(lit.map(t => ({ id: t.id, p: t.position, r: reachOf(t, rangeOf(t)) })))) addWall(seg[0], seg[1], false, 0, seg.owner);
   }
@@ -667,6 +668,22 @@ async function pressSelected(selection) {
   await press(meta(hit).button);
 }
 
+// หลังปล่อยโทเคน (รวมตอนดูดเข้ากริด) วางแสงกลับให้ตรงตัวโทเคนจริงเสมอ
+// ระหว่างลากเราย้ายแสงเอง ถ้าไม่วางกลับ แสงจะค้างอยู่จุดก่อนดูดเข้ากริด
+let settleTimers = [];
+function settleSoon() {
+  settleTimers.forEach(clearTimeout);
+  settleTimers = [120, 500].map(ms => setTimeout(() => settleLamps().catch(console.warn), ms));
+}
+async function settleLamps() {
+  if (walk?.pos || remotes.size || !(await OBR.scene.isReady())) return;
+  const lamps = await OBR.scene.local.getItems(i => !!meta(i).lamp);
+  if (!lamps.length) return;
+  const tokens = new Map((await OBR.scene.items.getItems(lamps.map(l => meta(l).lamp))).map(t => [t.id, t.position]));
+  const off = lamps.filter(l => { const p = tokens.get(meta(l).lamp); return p && Math.hypot(p.x - l.position.x, p.y - l.position.y) > 0.5; });
+  if (off.length) await OBR.scene.local.updateItems(off.map(l => l.id), list => list.forEach(l => { l.position = { ...tokens.get(meta(l).lamp) }; }));
+}
+
 let timer = null, lastRun = 0;
 function update() {
   if (running) { again = true; return; }
@@ -790,6 +807,14 @@ const WALK = NS + "/walk", MOVE = "rodeo.owlbear.tool/move";
 async function createWalkTool() {
   const begin = async (d, e) => {
     if (e.transformer) return;
+    if (!e.target) {   // ที่ว่างนอกรูป: เริ่มเลื่อนกล้องทันที ไม่ต้องรอข้อมูลทั้งฉาก
+      const at = e.pointerPosition;
+      const [view, scale, toks, dpi] = await Promise.all([OBR.viewport.getPosition(), OBR.viewport.getScale(), OBR.scene.items.getItems(isToken), OBR.scene.grid.getDpi()]);
+      if (!toks.some(i => Math.hypot(at.x - i.position.x, at.y - i.position.y) < cellsOf(i) * dpi / 2)) {
+        d.pan = { view, now: view, scale, screen: { x: at.x * scale + view.x, y: at.y * scale + view.y }, busy: false };
+        return;
+      }
+    }
     let items, role, me, pm, sm, dpi, sel;
     if (frame) [items, role, me, pm, sm, dpi, , sel] = frame;
     else [items, role, me, dpi, sm, pm, sel] = await Promise.all([OBR.scene.items.getItems(), OBR.player.getRole(), OBR.player.getId(),
@@ -799,7 +824,12 @@ async function createWalkTool() {
     const at = e.pointerPosition;
     const t = items.find(i => i.id === hitId && isToken(i))
       || items.filter(i => isToken(i) && Math.hypot(at.x - i.position.x, at.y - i.position.y) < cellsOf(i) * dpi / 2).sort((a, b) => b.zIndex - a.zIndex)[0];
-    if (!t || (role !== "GM" && ((meta(t).owner || t.createdUserId) !== me || t.locked))) return;
+    if (!t) {   // ลากที่ว่าง (ไม่มีรูปใต้เมาส์): Owlbear ส่งมาที่โหมดนี้ จึงต้องเลื่อนกล้องเอง
+      const [view, scale] = await Promise.all([OBR.viewport.getPosition(), OBR.viewport.getScale()]);
+      d.pan = { view, now: view, scale, screen: { x: at.x * scale + view.x, y: at.y * scale + view.y }, busy: false };
+      return;
+    }
+    if (role !== "GM" && ((meta(t).owner || t.createdUserId) !== me || t.locked)) return;
     // ลากตัวที่อยู่ในกลุ่มที่เลือก = ย้ายทั้งกลุ่ม
     const picked = (sel || []).map(id => gripOf(id) || id);
     const group = picked.includes(t.id) ? [t, ...items.filter(i => i.id !== t.id && picked.includes(i.id) && isToken(i)
@@ -858,14 +888,22 @@ async function createWalkTool() {
     if (Date.now() - sentAt > 80) { sentAt = Date.now(); share({ moves: d.group.map(m => ({ id: m.id, pos: shift(d, m, to) })) }); }
     update();
   };
+  // ส่งคำสั่งเลื่อนทีละครั้ง จะได้แปลงพิกัดด้วยตำแหน่งกล้องที่มีผลแล้ว ภาพไม่สั่น
+  const pan = async (d, p) => {
+    const g = d.pan;
+    if (g.busy) return;
+    g.busy = true;
+    const next = { x: g.view.x + p.x * g.scale + g.now.x - g.screen.x, y: g.view.y + p.y * g.scale + g.now.y - g.screen.y };
+    try { await OBR.viewport.setPosition(next); g.now = next; } finally { g.busy = false; }
+  };
   await OBR.tool.createMode({ id: WALK + "/move", icons: [{ icon: icon("move"), label: "ย้าย (เรียลไทม์)", filter: { activeTools: [MOVE] } }],
     cursors: [{ cursor: "default" }],
     // ตรง filter = ลากแบบปกติของ Owlbear (ของที่ไม่ใช่โทเคนและไม่ใช่ตัวจับ)
     preventDrag: { target: [
       { key: "layer", value: "CHARACTER", operator: "!=", coordinator: "&&" }, { key: ["metadata", NS, "grip"], value: undefined, coordinator: "||" },
       { key: "type", value: "IMAGE", operator: "!=", coordinator: "&&" }, { key: ["metadata", NS, "grip"], value: undefined }] },
-    onToolDragStart: (_, e) => { const d = walk = {}; d.ready = begin(d, e).then(() => { if (walk === d && d.update && d.last) move(d, d.last); }).catch(console.error); },
-    onToolDragMove: (_, e) => { if (!walk) return; walk.last = e.pointerPosition; if (walk.update) move(walk, walk.last); },
+    onToolDragStart: (_, e) => { const d = walk = {}; d.ready = begin(d, e).then(() => { if (walk !== d || !d.last) return; if (d.pan) return pan(d, d.last); if (d.update) move(d, d.last); }).catch(console.error); },
+    onToolDragMove: (_, e) => { if (!walk) return; walk.last = e.pointerPosition; if (walk.pan) return void pan(walk, walk.last).catch(console.warn); if (walk.update) move(walk, walk.last); },
     onToolDragEnd: async (_, e) => {
       const d = walk;
       if (!d) return;
@@ -922,12 +960,31 @@ async function clickDoor(p, e) {
   if (n && n.d < (await OBR.scene.grid.getDpi()) * 0.3) await (e.shiftKey ? toggleLock(n.item.id) : useDoor(n.item));
 }
 
-// เลือกเครื่องมือย้ายปกติของ Owlbear แล้วสลับเข้าโหมดเรียลไทม์ให้อัตโนมัติ (ผู้ใช้เห็นเป็นเครื่องมือย้ายเดิม)
+// เรียลไทม์เปิด = ลงทะเบียนโหมดของเราในเครื่องมือย้าย / ปิด = ถอดโหมดออก Owlbear จึงกลับเป็นการย้ายปกติ
+const REALTIME = NS + "/realtime-on", TOGGLE = NS + "/realtime-toggle";
+const isMove = t => t === MOVE || /owlbear.*\/move$/.test(t || "");
+let lastTool = "", liveMode = null, liveQueue = Promise.resolve();
 async function useLiveMove(tool) {
-  const t = tool ?? await OBR.tool.getActiveTool();
-  if (t !== MOVE && !/owlbear.*\/move$/.test(t || "")) return;
+  if (!liveMode || !isMove(tool ?? await OBR.tool.getActiveTool())) return;
   if ((await OBR.tool.getActiveToolMode()) !== WALK + "/move") await OBR.tool.activateMode(MOVE, WALK + "/move");
 }
+function setLive(on) {
+  liveQueue = liveQueue.then(async () => {
+    if (on === liveMode) return;
+    const first = liveMode === null;
+    if (on) await createWalkTool();
+    else if (!first) { await OBR.tool.removeMode(WALK + "/move"); walk = null; }
+    liveMode = on;
+    await OBR.tool.createAction({ id: TOGGLE,
+      icons: [{ icon: icon("move"), label: on ? "เรียลไทม์เปิดอยู่ (กดเพื่อใช้ย้ายปกติ)" : "ย้ายปกติอยู่ (กดเพื่อเปิดเรียลไทม์)", filter: { activeTools: [MOVE] } }],
+      onClick: async () => { await OBR.player.setMetadata({ [REALTIME]: !liveMode }); } });
+    if (on) await useLiveMove();
+    else if (!first && isMove(await OBR.tool.getActiveTool())) await OBR.tool.activateTool(MOVE);
+    if (!first) await OBR.notification.show(on ? "ย้ายแบบเรียลไทม์" : "ย้ายแบบปกติของ Owlbear");
+    lastSig = ""; update();
+  }).catch(console.error);
+}
+
 async function createTools() {
   const only = { activeTools: [TOOL] };
   await OBR.tool.create({ id: TOOL, icons: [{ icon: icon("icon"), label: "House Floors", filter: { roles: ["GM"] } }], defaultMode: TOOL + "/house" });
@@ -1154,14 +1211,14 @@ async function createTools() {
     } });
 }
 
-const changed = () => { frame = null; changes++; update(); };
+const changed = () => { frame = null; changes++; update(); settleSoon(); };
 OBR.onReady(() => {
   OBR.scene.items.onChange(changed);
   OBR.scene.local.onChange(l => dropGrips(l).catch(console.error));
   OBR.broadcast.onMessage(LOCKED, async ({ data }) => {
     if ((await OBR.player.getRole()) === "GM") OBR.notification.show(`${data.name} ลองเปิดประตูที่ล็อก (${levelName(data.level)})`);
   });
-  const drop = ids => { for (const id of ids) { clearTimeout(remotes.get(id)?.timer); remotes.delete(id); } lastSig = ""; update(); };
+  const drop = ids => { for (const id of ids) { clearTimeout(remotes.get(id)?.timer); remotes.delete(id); } lastSig = ""; update(); settleSoon(); };
   OBR.broadcast.onMessage(DRAG, ({ data }) => {
     if (data.end) return drop(data.end);
     for (const m of data.moves || []) {
@@ -1176,6 +1233,7 @@ OBR.onReady(() => {
   OBR.scene.onReadyChange(() => { frame = drawn = shownButtons = null; changes++; lastSig = ""; primed = false; spots.clear(); update(); });
   OBR.player.onChange(p => {
     frame = null; changes++;
+    if (liveMode !== null) setLive(p.metadata[REALTIME] === true);
     const pick = String(p.selection);
     if (pick !== lastPick) { lastPick = pick; pressSelected(p.selection).catch(console.error); update(); }
     snapOn = p.metadata[NS + "/snap"] !== false;
@@ -1185,8 +1243,7 @@ OBR.onReady(() => {
     const key = JSON.stringify([p.role, p.metadata[NS], lv]);
     if (key !== lastPlayer) { lastPlayer = key; update(); }
   });
-  OBR.tool.onToolChange(t => { hud().catch(console.error); useLiveMove(t).catch(console.error); });
-  OBR.tool.onToolModeChange(() => useLiveMove().catch(console.error));
+  OBR.tool.onToolChange(t => { toolChangedAt = Date.now(); hud().catch(console.error); if (t !== lastTool) { lastTool = t; useLiveMove(t).catch(console.error); } });
   OBR.player.getMetadata().then(m => { snapOn = m[NS + "/snap"] !== false; wallTop = Number(m[NS + "/wallTop"]) || 0; });
   OBR.player.setMetadata({ [NS + "/level"]: 1 });
   OBR.player.getRole().then(async r => {
@@ -1198,6 +1255,6 @@ OBR.onReady(() => {
   createMenu().catch(console.error);
   OBR.player.getRole().then(r => r === "GM" && createLineMenus()).catch(console.error);
   createLockMenu().catch(console.error);
-  createWalkTool().then(() => useLiveMove()).catch(console.error);
+  OBR.player.getMetadata().then(m => setLive(m[REALTIME] === true)).catch(console.error);
   createTools().catch(e => OBR.notification.show("House Floors: " + e.message, "ERROR"));
 });

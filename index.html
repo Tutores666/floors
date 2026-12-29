@@ -37,7 +37,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.39", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.42", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -148,6 +148,7 @@ OBR.onReady(async () => {
     await part("ชั้นของฉัน", async () => {
       panes.floor.append(switchRow("มองลงรูพื้น (เมื่ออยู่ชั้นบน)", async () => !!(await playerMeta()).look, v => setPlayer({ look: v })));
       panes.floor.append($("div", { className: "chip", textContent: "เดินไปที่บันได/ประตู ปุ่มจะขึ้นข้างโทเคน แตะได้เลย" }));
+      panes.floor.append(switchRow("เดินเรียลไทม์", async () => (await OBR.player.getMetadata())[NS + "/realtime-on"] === true, v => OBR.player.setMetadata({ [NS + "/realtime-on"]: v }), "ปิด = ใช้เครื่องมือย้ายปกติของ Owlbear"));
       await tokenList(panes.floor, true);
     });
     show("floor");
@@ -222,6 +223,7 @@ OBR.onReady(async () => {
       const n = v + d; await OBR.player.setMetadata({ [NS + "/wallTop"]: n <= 1 ? 0 : n });
     }, v => v ? "ถึงชั้น " + v : "ชั้นเดียว");
     p.append(card("ความสูงกำแพงที่วาดใหม่", $("div", { className: "row" }, $("span", { textContent: "คนที่อยู่สูงกว่านี้มองข้าม/ข้ามได้ ตั้งทีหลังได้ที่ ตั้งค่าเส้น" }), wt.el)));
+    p.append(card("การเดินของฉัน", switchRow("เดินเรียลไทม์", async () => (await OBR.player.getMetadata())[NS + "/realtime-on"] === true, v => OBR.player.setMetadata({ [NS + "/realtime-on"]: v }), "ปิด = ใช้เครื่องมือย้ายปกติของ Owlbear")));
     p.append(card("การวาด", switchRow("ลากดูดเข้าช่องกริด", async () => (await OBR.player.getMetadata())[NS + "/snap"] !== false, v => OBR.player.setMetadata({ [NS + "/snap"]: v }))));
     const danger = (label, fn) => button(label, async b => {
       if (b.dataset.armed) { delete b.dataset.armed; b.textContent = label; b.classList.remove("on"); return fn(); }
