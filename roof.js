@@ -36,6 +36,7 @@ const loadBitmap = url => {
     .catch(e => { console.warn("เจาะหลังคาไม่ได้", url, e); return null; }));
   return bitmaps.get(url);
 };
+export const warmRoof = url => { loadBitmap(url); };
 const dataUrl = blob => new Promise((res, rej) => {
   const f = new FileReader(); f.onload = () => res(f.result); f.onerror = () => rej(f.error); f.readAsDataURL(blob);
 });

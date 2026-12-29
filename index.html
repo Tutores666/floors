@@ -36,8 +36,8 @@ body.hud{background:transparent;overflow:hidden}
 <div id="app">กำลังโหลด…</div>
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
-import { findHouses, houseById, houseOfToken, houseId, setFloor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.28", TOOL = NS + "/tool", app = document.getElementById("app");
+import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
+const NS = "local.house-floors2", VERSION = "3.34", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -110,15 +110,18 @@ OBR.onReady(async () => {
     let ver = 0;
     const draw = async () => {
       const mine = ++ver;   // วาดซ้อนกันได้ ให้เฉพาะรอบล่าสุดเท่านั้นที่เขียนลงจอ (กันรายการค้างของเก่า/ซ้ำ)
+      const typing = () => box.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+      const waitTyping = () => { document.activeElement.addEventListener("blur", () => setTimeout(() => draw().catch(() => {}), 250), { once: true }); };
+      if (typing()) return waitTyping();
       const all = await OBR.scene.items.getItems();
       const list = all.filter(i => i.layer === "CHARACTER" && i.type === "IMAGE" && (!onlyMine || (meta(i).owner || i.createdUserId) === me));
       const houses = await findHouses(OBR, all);
       const ft = (await OBR.scene.grid.getScale()).parsed.multiplier || 5;
       const rows = [];
       for (const t of list) {
-        const found = houseOfToken(houses, t), house = houseId(found), lvls = found?.levels || [1];
+        const lvls = levelsAt(houses, t.position, 1);
         const cur = meta(t).up?.level ?? 1, idx = lvls.indexOf(cur);
-        const move = lv => button(lv > cur ? "ขึ้น" : "ลง", () => edit([t.id], i => setFloor(i, house, lv)));
+        const move = lv => button(lv > cur ? "ขึ้น" : "ลง", () => edit([t.id], i => setFloor(i, houseId(houseFor(houses, lv, t.position, 1)), lv)));
         rows.push($("div", { className: "tok" }, $("span", { className: "name", textContent: tokenName(t) }), $("span", { className: "chip", textContent: floorName(cur) }),
           button("เลือก", () => OBR.player.select([t.id])),
           idx >= 0 && lvls[idx + 1] != null ? move(lvls[idx + 1]) : null, idx > 0 ? move(lvls[idx - 1]) : null,
@@ -133,6 +136,7 @@ OBR.onReady(async () => {
           role === "GM" ? button("มุมมอง", () => setPlayer({ preview: t.id })) : null));
       }
       if (mine !== ver) return;
+      if (typing()) return waitTyping();
       box.replaceChildren($("h6", { textContent: onlyMine ? "โทเคนของฉัน" : "โทเคนทั้งหมด" }),
         ...(rows.length ? rows : [$("div", { className: "chip", textContent: "ยังไม่มีโทเคน" })]));
     };
@@ -180,8 +184,8 @@ OBR.onReady(async () => {
       }, lv === cur ? "on" : "")));
     };
     await drawPicks();
-    OBR.player.onChange(() => drawPicks().catch(() => {}));
-    let picksWait; OBR.scene.items.onChange(() => { clearTimeout(picksWait); picksWait = setTimeout(() => drawPicks().catch(() => {}), 250); });
+    let picksWait; const later = () => { clearTimeout(picksWait); picksWait = setTimeout(() => drawPicks().catch(() => {}), 200); };
+    OBR.player.onChange(later); OBR.scene.items.onChange(later);
     panes.floor.append(card("เลือกดูชั้น", picks));
     panes.floor.append(card("เดินและประตู", $("div", { className: "chip", style: "margin-top:8px;white-space:normal", textContent: "แตะไอคอนประตู = เปิด/ปิด • คลิกขวาที่ไอคอนประตู = เมนูล็อก/ปลดล็อก" })));
     panes.floor.append(card("มุมมองชั้นของ DM",
@@ -248,11 +252,8 @@ OBR.onReady(async () => {
       if (!Number.isInteger(lv) || lv === 0) throw new Error("ใส่เลขชั้น เช่น 1, 2 หรือ -1");
       const all = await OBR.scene.items.getItems(), [t] = all.filter(i => ids.includes(i.id) && i.layer === "CHARACTER" && i.type === "IMAGE");
       if (!t) throw new Error("เลือกโทเคนก่อน");
-      const found = houseOfToken(await findHouses(OBR, all), t), house = houseId(found);
-      if (lv !== 1) {
-        if (!house) throw new Error("โทเคนไม่ได้อยู่ในตัวบ้าน");
-        if (!found.levels.includes(lv)) throw new Error(`บ้านนี้ยังไม่มีรูป${floorName(lv)} (ตั้งรูปชั้นก่อน)`);
-      }
+      const houses = await findHouses(OBR, all), house = houseId(houseFor(houses, lv, t.position, 1));
+      if (lv !== 1 && !levelsAt(houses, t.position, 1).includes(lv)) throw new Error(`ตรงที่โทเคนยืนไม่มี${floorName(lv)} (ลากไปเหนือบ้าน/พื้นที่ชั้นก่อน)`);
       await edit([t.id], i => setFloor(i, house, lv));
     }))));
     const sel = $("select", {});
@@ -280,7 +281,7 @@ OBR.onReady(async () => {
       switchRow("ใช้ Smoke จัดความมืด", async () => !!(await sceneMeta()).smoke, v => setScene({ smoke: v }), "ปิด = ใช้ของ House Floors"),
       $("div", { className: "chip", style: "white-space:normal", textContent: "ระยะมองตั้งรายโทเคนที่แท็บชั้น" }),
       choice("อยู่นอกบ้าน (ทุกคน)", "behindBlock", [[false, "เห็นหลังบ้าน"], [true, "บ้านบัง"]]),
-      choice("รูปทรงระยะมอง", "shape", [["square", "ช่อง D&D"], ["circle", "วงกลม"]]),
+      choice("รูปทรงระยะมอง", "shape", [["circle", "วงกลม"], ["square", "ช่อง D&D"]]),
       switchRow("ผู้เล่นแชร์สายตากัน", async () => !!(await sceneMeta()).shared, v => setScene({ shared: v }), "ปิด = ต่างคนต่างเห็น • เปิด = เห็นรวมกันทั้งทีม (เฉพาะชั้นเดียวกัน)")));
     p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "อยู่นอกบ้าน หลังคาจะเปิดเฉพาะส่วนที่มองลอดประตูที่เปิด/หน้าต่างเข้าไปเห็น เมื่อเข้าไปในบ้านหลังคาจะหาย ต้องวาดกำแพงและประตูของบ้านไว้" })));
     p.append(card("การเดิน", switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "DM เดินทะลุได้เสมอ")));
@@ -300,6 +301,45 @@ OBR.onReady(async () => {
       ["เครื่องมือ House Floors ถูกลงทะเบียน", async () => { await OBR.tool.getActiveTool(); }],
       ["อ่านและตั้งค่าหมอก", async () => OBR.scene.fog.setFilled(await OBR.scene.fog.getFilled())],
     ];
+    const area = $("textarea", { rows: 3, placeholder: "ข้อความสำรอง (คัดลอกเก็บไว้ หรือวางเพื่อกู้คืน)", style: "width:100%;box-sizing:border-box", onfocus: () => area.select() });
+    const isLine = i => !!(meta(i).wall || meta(i).to);
+    const batch = async (list, fn) => { for (let k = 0; k < list.length; k += 50) await fn(list.slice(k, k + 50)); };
+    const backup = async () => {
+      const all = await OBR.scene.items.getItems();
+      const data = { app: "house-floors", format: 1, lines: all.filter(isLine),
+        images: all.filter(i => meta(i).floor !== undefined || meta(i).roof).map(i => ({ id: i.id, meta: meta(i) })) };
+      area.value = JSON.stringify(data);
+      const a = $("a", { href: URL.createObjectURL(new Blob([area.value], { type: "application/json" })), download: "house-floors-backup.json" });
+      document.body.append(a); a.click(); a.remove();
+      notify(`สำรองแล้ว: เส้น/บันได ${data.lines.length} ชิ้น รูปชั้น/หลังคา ${data.images.length} รูป (ถ้าไม่มีไฟล์ดาวน์โหลด ให้คัดลอกข้อความในช่อง)`, "SUCCESS");
+    };
+    const restore = async () => {
+      let data;
+      try { data = JSON.parse(area.value); } catch { throw new Error("ข้อความสำรองไม่ถูกต้อง"); }
+      const ok = data?.app === "house-floors" && Array.isArray(data.lines) && Array.isArray(data.images)
+        && data.lines.every(l => l?.type === "CURVE" && typeof l.id === "string" && l.metadata?.[NS] && isLine(l))
+        && data.images.every(m => typeof m?.id === "string" && (m.meta?.roof === true || Number.isInteger(m.meta?.floor)));
+      if (!ok) throw new Error("ไม่ใช่ข้อมูลสำรองของ House Floors");
+      if (!data.lines.length && !data.images.length) throw new Error("ข้อมูลสำรองว่างเปล่า");
+      const all = await OBR.scene.items.getItems(), old = all.filter(isLine);
+      const add = list => batch(list, part => OBR.scene.items.addItems(part));
+      const remove = list => batch(list.map(i => i.id), ids => OBR.scene.items.deleteItems(ids));
+      await remove(old);
+      try { await add(data.lines); }
+      catch (e) { await remove(data.lines); await add(old); throw e; }
+      const saved = new Map(data.images.map(m => [m.id, m.meta.roof ? { roof: true } : { floor: m.meta.floor }]));
+      const here = all.filter(i => saved.has(i.id)).map(i => i.id);
+      if (here.length) await edit(here, i => { i.metadata[NS] = saved.get(i.id); i.visible = false; i.locked = true; });
+      const lost = saved.size - here.length;
+      notify(`กู้คืนแล้ว ${data.lines.length} ชิ้น` + (lost ? ` • ไม่พบรูป ${lost} รูป` : ""), lost ? "WARNING" : "SUCCESS");
+    };
+    const confirm = button("กู้คืน", async b => {
+      if (b.dataset.armed) { delete b.dataset.armed; b.textContent = "กู้คืน"; return restore(); }
+      b.dataset.armed = "1"; b.textContent = "กดอีกครั้ง (แทนที่ของเดิม)";
+      setTimeout(() => { delete b.dataset.armed; b.textContent = "กู้คืน"; }, 4000);
+    });
+    const file = $("input", { type: "file", accept: ".json,application/json", onchange: async () => { if (file.files[0]) area.value = await file.files[0].text(); } });
+    p.append(card("สำรองและกู้คืน (ฉากเดิม)", button("สำรอง", backup), " ", confirm, area, file));
     p.append(card("ตรวจสุขภาพระบบ",
       button("ทดสอบทั้งระบบ", async () => {
         out.textContent = "กำลังทดสอบ…"; const lines = [];

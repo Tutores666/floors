@@ -84,12 +84,15 @@ export async function findHouses(OBR, items) {
   const add = (house, n) => { house.parts.push(n); house.ids.add(n.item.id); };
   const create = n => { const h = { parts: [], ids: new Set() }; add(h, n); houses.push(h); return h; };
   for (const i of items.filter(i => meta(i).wall === "house")) create(node(i, framePts(i)));
+  const used = new Set();
   const images = async pred => Promise.all(items.filter(pred).map(async i => {
     const { min, max } = await boundsOf(OBR, i, dpi);
     const n = node(i, [{ x: min.x, y: min.y }, { x: max.x, y: min.y }, { x: max.x, y: max.y }, { x: min.x, y: max.y }]);
     if (i.image && i.grid) { n.dpi = dpi; n.mask = await loadMask(i.image.url); }
     // "พื้นที่ชั้น" ที่ DM วาดทับรูป ใช้แทนรูปร่างของรูป (สำหรับรูปพื้นทึบ)
-    const drawn = areas.filter(a => meta(a.item).level === meta(i).floor && overlap(a, n));
+    const drawn = areas.filter(a => meta(a.item).level === meta(i).floor && a.area <= n.area * 1.2 && overlap(a, n));
+    drawn.forEach(a => used.add(a));
+    n.lv = meta(i).floor;
     if (drawn.length) n.areas = drawn.map(a => a.pts);
     return n;
   }));
@@ -103,8 +106,21 @@ export async function findHouses(OBR, items) {
   for (const n of (await images(i => meta(i).floor !== undefined)).sort((a, b) => b.area - a.area)) place(n);
   for (const n of await images(i => meta(i).roof)) place(n);
 
+  // หลังคา = พื้นชั้นบนสุด + 1
   for (const h of houses) {
-    h.levels = [...new Set([1, ...h.parts.filter(p => meta(p.item).floor !== undefined).map(p => meta(p.item).floor)])].sort((a, b) => a - b);
+    const top = Math.max(1, ...h.parts.map(p => meta(p.item).floor ?? 1));
+    for (const p of h.parts) if (meta(p.item).roof) { p.lv = top + 1; p.open = true; }
+  }
+  // "พื้นที่ชั้น" ที่วาดบนแมพโดยไม่มีรูปชั้น (กำแพงเมือง สะพาน หน้าผา) = พื้นยืนของชั้นนั้น แยกจากบ้าน
+  for (const a of areas) {
+    const lv = meta(a.item).level;
+    if (used.has(a) || lv === 1 || !Number.isInteger(lv)) continue;
+    a.lv = lv; a.open = true; a.areas = [a.pts];
+    create(a).surface = true;
+  }
+
+  for (const h of houses) {
+    h.levels = [...new Set([1, ...h.parts.filter(p => p.lv !== undefined).map(p => p.lv)])].sort((a, b) => a - b);
     h.floors = lv => h.parts.filter(p => meta(p.item).floor === lv).map(p => p.item);
     h.roofs = h.parts.filter(p => meta(p.item).roof).map(p => p.item);
     h.has = (p, tol = 0) => h.parts.some(n => covers(n, p, tol));
@@ -118,7 +134,21 @@ export const houseOfToken = (houses, t) => houseById(houses, meta(t).up?.house) 
 export const houseId = h => h?.parts[0].item.id;
 
 // พื้นของชั้น lv: ตำแหน่ง p ยืนอยู่บนรูปชั้นนั้นหลังไหนก็ได้หรือไม่
-const floorParts = (houses, lv) => houses.flatMap(h => h.parts.filter(n => meta(n.item).floor === lv));
+const floorParts = (houses, lv) => houses.flatMap(h => h.parts.filter(n => n.lv === lv));
+const houseOn = (houses, lv, p, tol) => houses.find(h => h.parts.some(n => n.lv === lv && covers(n, p, tol)));
+// ชั้นที่มีให้ยืน ณ จุดนี้ และบ้าน/พื้นที่ของชั้นนั้น
+export const levelsAt = (houses, p, tol = 0) => [...new Set([1, ...houses.flatMap(h => h.parts.filter(n => n.lv !== undefined && covers(n, p, tol)).map(n => n.lv))])].sort((a, b) => a - b);
+export const houseFor = (houses, lv, p, tol = 0) => houseOn(houses, lv, p, tol) || houseAt(houses, p);
+// โทเคนชั้น lv ที่ถูกปล่อยตรง p จะไปอยู่ไหน: มีพื้นชั้นเดิม = อยู่ต่อ, ไม่มี = ตกไปพื้นที่สูงสุดซึ่งต่ำกว่า
+export function landing(houses, p, lv, homeId, tol) {
+  const same = houseOn(houses, lv, p, tol), home = houseById(houses, homeId);
+  if (same) return { level: lv, house: home?.parts.some(n => n.lv === lv && covers(n, p, tol)) ? homeId : houseId(same) };
+  if (lv < 0) return home?.has(p, tol) ? { level: lv, house: homeId } : { level: 1 };
+  const below = levelsAt(houses, p, tol).filter(l => l < lv).pop() ?? 1;
+  return below === 1 ? { level: 1 } : { level: below, house: houseId(houseOn(houses, below, p, tol)) };
+}
+// p อยู่บนพื้นกลางแจ้ง (หลังคา / กำแพงเมือง) ของชั้น lv ไหม
+export const openAt = (houses, lv, p, tol = 0) => houses.some(h => h.parts.some(n => n.lv === lv && n.open && covers(n, p, tol)));
 export const onFloor = (houses, lv, p, tol = 0) => floorParts(houses, lv).some(n => covers(n, p, tol));
 // รูปชั้นเดียวกันที่ต่อถึงกัน (บ้าน - สะพาน - บ้าน) เริ่มจากบ้านของผู้ดูและจุดที่ยืนอยู่
 export function connected(houses, lv, home, p, tol) {
