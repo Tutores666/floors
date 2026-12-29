@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof } from "./roof.js";
 
-const VERSION = "3.42";
+const VERSION = "3.45";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -802,6 +802,7 @@ async function hud() {
     url: new URL("./index.html?hud=1", location.href).href });
 }
 
+
 const WALK = NS + "/walk", MOVE = "rodeo.owlbear.tool/move";
 // เดินเรียลไทม์เป็นค่าเริ่มต้นของเครื่องมือย้าย (Owlbear ให้รับตำแหน่งระหว่างลากได้ผ่านโหมดเท่านั้น)
 async function createWalkTool() {
@@ -875,18 +876,35 @@ async function createWalkTool() {
       OBR.notification.show(dest.level < m.lv ? `ร่วงลงไป${levelName(dest.level)}!` : dest.level > m.lv ? `ถูกส่งขึ้น${levelName(dest.level)}!` : "ถูกวาร์ป!");
     } finally { d.stop(); if (walk === d) walk = null; share({ end: d.group.map(g => g.id) }); lastSig = ""; update(); }
   };
-  const move = (d, p) => {   // คืน true = โดนหลุม การลากจบแล้ว
-    if (d.sprung) return true;
-    const next = { x: d.start.x + p.x - d.from.x, y: d.start.y + p.y - d.from.y };
+  // ดูดด้วยค่า snapping ของ Owlbear เอง (ไม่ส่งความไว = ใช้ค่าที่ผู้ใช้ตั้งไว้) เหมือนย้ายปกติ
+  const snapped = (d, p) => {
+    if (!snapOn) return p;
+    const odd = Math.round(d.cells) % 2 === 1;
+    return OBR.scene.grid.snapPosition(p, undefined, !odd, odd);
+  };
+  const step = async (d, p) => {
+    const raw = { x: d.start.x + p.x - d.from.x, y: d.start.y + p.y - d.from.y };
+    const next = await snapped(d, raw);
+    if (d.dead) return;
     // ชนกำแพงให้ไถลไปตามแนว ไม่ค้างอยู่กับที่
     const to = [next, { x: next.x, y: d.pos.y }, { x: d.pos.x, y: next.y }].find(q => free(d, d.pos, q));
     if (!to) return;
     const trap = sprung(d, d.pos, to);
-    if (trap) { d.sprung = true; spring(d, trap).catch(console.error); return true; }
+    if (trap) { d.sprung = true; spring(d, trap).catch(console.error); return; }
     d.pos = to;
     d.update(place(d, to));
     if (Date.now() - sentAt > 80) { sentAt = Date.now(); share({ moves: d.group.map(m => ({ id: m.id, pos: shift(d, m, to) })) }); }
     update();
+  };
+  // คำนวณทีละจุด ใช้ตำแหน่งเมาส์ล่าสุดเสมอ จะได้ไม่สลับลำดับกัน / คืน true = โดนหลุม การลากจบแล้ว
+  const move = (d, p) => {
+    d.next = p;
+    return d.moving ||= (async () => {
+      try {
+        while (d.next && !d.sprung && !d.dead) { const q = d.next; d.next = null; await step(d, q); }
+      } finally { d.moving = null; }
+      return !!d.sprung;
+    })();
   };
   // ส่งคำสั่งเลื่อนทีละครั้ง จะได้แปลงพิกัดด้วยตำแหน่งกล้องที่มีผลแล้ว ภาพไม่สั่น
   const pan = async (d, p) => {
@@ -909,22 +927,16 @@ async function createWalkTool() {
       if (!d) return;
       await d.ready;
       if (!d.update) { walk = null; return; }
-      if (move(d, e.pointerPosition)) return;
+      if (await move(d, e.pointerPosition)) return;
       try {
-        let end = d.pos;
-        if (snapOn) {
-          const odd = Math.round(d.cells) % 2 === 1;
-          const s = await OBR.scene.grid.snapPosition(end, 1, !odd, odd);
-          if (free(d, end, s)) end = s;
-        }
+        const end = d.pos;   // วางตรงที่เห็นตอนลาก ไม่ดูดเพิ่มตอนปล่อย
         if (end.x !== d.start.x || end.y !== d.start.y) d.group.forEach(m => walked.add(m.id));
-        d.pos = end;
         // บันทึกตำแหน่งก่อนจบการลาก โทเคนจะได้ไม่เด้งกลับที่เดิมชั่วขณะ
         try { await OBR.scene.items.updateItems(d.group.map(m => m.id), place(d, end)); }
         finally { d.stop(); }
       } finally { walk = null; share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); }
     },
-    onToolDragCancel: async () => { const d = walk; await d?.ready; if (d?.sprung) return; d?.stop?.(); walk = null; if (d?.group) share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); },
+    onToolDragCancel: async () => { const d = walk; await d?.ready; if (d?.sprung) return; if (d) d.dead = true; d?.stop?.(); walk = null; if (d?.group) share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); },
     onToolClick: (_, e) => {
       const p = e.pointerPosition, hit = hits.find(h => Math.hypot(p.x - h.x, p.y - h.y) <= h.r);
       if (!hit && e.target?.metadata?.[NS]?.grip) return true;   // คลิกตัวจับ = เลือกตามปกติ
@@ -961,7 +973,7 @@ async function clickDoor(p, e) {
 }
 
 // เรียลไทม์เปิด = ลงทะเบียนโหมดของเราในเครื่องมือย้าย / ปิด = ถอดโหมดออก Owlbear จึงกลับเป็นการย้ายปกติ
-const REALTIME = NS + "/realtime-on", TOGGLE = NS + "/realtime-toggle";
+const REALTIME = NS + "/realtime-on";
 const isMove = t => t === MOVE || /owlbear.*\/move$/.test(t || "");
 let lastTool = "", liveMode = null, liveQueue = Promise.resolve();
 async function useLiveMove(tool) {
@@ -975,9 +987,6 @@ function setLive(on) {
     if (on) await createWalkTool();
     else if (!first) { await OBR.tool.removeMode(WALK + "/move"); walk = null; }
     liveMode = on;
-    await OBR.tool.createAction({ id: TOGGLE,
-      icons: [{ icon: icon("move"), label: on ? "เรียลไทม์เปิดอยู่ (กดเพื่อใช้ย้ายปกติ)" : "ย้ายปกติอยู่ (กดเพื่อเปิดเรียลไทม์)", filter: { activeTools: [MOVE] } }],
-      onClick: async () => { await OBR.player.setMetadata({ [REALTIME]: !liveMode }); } });
     if (on) await useLiveMove();
     else if (!first && isMove(await OBR.tool.getActiveTool())) await OBR.tool.activateTool(MOVE);
     if (!first) await OBR.notification.show(on ? "ย้ายแบบเรียลไทม์" : "ย้ายแบบปกติของ Owlbear");
