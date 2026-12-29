@@ -32,6 +32,11 @@ async function draw() {
     ["🚪", d.wall === "door" ? "เลิกเป็นประตู" : "ทำเป็นประตู", x => { if (x.wall === "window") x.win = true; x.wall = x.wall === "door" ? "wall" : "door"; x.open = false; x.locked = false; }],
     ...(d.wall === "door" ? [["⇆", d.open ? "ปิดประตู" : "เปิดประตู", x => { x.open = !x.open; x.locked = false; }],
       ["🔒", d.locked ? "ปลดล็อกประตู" : "ล็อกประตู", x => { x.locked = !x.locked; if (x.locked) x.open = false; }]] : []),
+    ...(d.wall === "wall" && !d.win ? (() => {
+      const base = d.level ?? 1, top = Math.max(base, d.top ?? 0), name = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
+      return [["📏", `สูงถึง${name(top)} (กดเพื่อเพิ่มความสูง)`, x => { x.top = top + 1 === 0 ? 1 : top + 1; }],
+        ...(top > base ? [["📉", "ลดความสูงลงหนึ่งชั้น", x => { x.top = top - 1 > base ? top - 1 : 0; }]] : [])];
+    })() : []),
     ["✕", "ปิดเมนู", null],
   ];
   document.getElementById("m").replaceChildren(...rows.map(([ic, text, fn]) => {

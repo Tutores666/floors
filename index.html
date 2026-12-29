@@ -37,7 +37,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.34", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.38", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -191,6 +191,7 @@ OBR.onReady(async () => {
     panes.floor.append(card("มุมมองชั้นของ DM",
       $("div", { className: "row" }, $("span", { textContent: "ชั้นที่ดู" }), view.el),
       switchRow("โฟกัสชั้นที่ดูอยู่", async () => (await playerMeta()).focus !== false, v => setPlayer({ focus: v })),
+      switchRow("แสดงรูปชั้น/หลังคาต้นฉบับ (ไว้แก้)", async () => !!(await sceneMeta()).showSources, v => setScene({ showSources: v }), "ปิด = ซุกไว้ใต้แมพ ไม่เห็นจางๆ • เปิดก่อนเลือกรูปเพื่อแก้หรือล้างค่า"),
       $("div", { className: "row" }, $("span", { textContent: "ทุกชั้น (บ้านที่อยู่กลางจอ)" }), button("กางทุกชั้น", spread), button("หุบ", () => setPlayer({ spread: null })))));
   });
 
@@ -217,6 +218,10 @@ OBR.onReady(async () => {
     p.append(card("มุมมอง DM", $("div", { className: "row" }, $("span", { textContent: "เส้นกำแพง/ประตู" }), seg),
       switchRow("เห็นไอคอนประตูทั้งหมด", async () => !!(await playerMeta()).doors, v => setPlayer({ doors: v }), "ของชั้นที่ดูอยู่ • ปุ่มประตู = เปิด/ปิด • ปุ่มกุญแจ = ล็อก"),
         switchRow("ล็อกเส้น (กันลากโดน)", async () => !!(await playerMeta()).lockLines, v => setPlayer({ lockLines: v }), "ปิดล็อกจึงคลิกขวาตั้งค่าเส้นได้")));
+    const wt = stepper(async () => Number((await OBR.player.getMetadata())[NS + "/wallTop"]) || 0, async (d, v) => {
+      const n = v + d; await OBR.player.setMetadata({ [NS + "/wallTop"]: n <= 1 ? 0 : n });
+    }, v => v ? "ถึงชั้น " + v : "ชั้นเดียว");
+    p.append(card("ความสูงกำแพงที่วาดใหม่", $("div", { className: "row" }, $("span", { textContent: "คนที่อยู่สูงกว่านี้มองข้าม/ข้ามได้ ตั้งทีหลังได้ที่ ตั้งค่าเส้น" }), wt.el)));
     p.append(card("การวาด", switchRow("ลากดูดเข้าช่องกริด", async () => (await OBR.player.getMetadata())[NS + "/snap"] !== false, v => OBR.player.setMetadata({ [NS + "/snap"]: v }))));
     const danger = (label, fn) => button(label, async b => {
       if (b.dataset.armed) { delete b.dataset.armed; b.textContent = label; b.classList.remove("on"); return fn(); }
