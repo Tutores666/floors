@@ -37,7 +37,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.51", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.54", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -300,7 +300,8 @@ OBR.onReady(async () => {
       choice("รูปทรงระยะมอง", "shape", [["circle", "วงกลม"], ["square", "ช่อง D&D"]]),
       switchRow("ผู้เล่นแชร์สายตากัน", async () => !!(await sceneMeta()).shared, v => setScene({ shared: v }), "ปิด = ต่างคนต่างเห็น • เปิด = เห็นรวมกันทั้งทีม (เฉพาะชั้นเดียวกัน)")));
     p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "อยู่นอกบ้าน หลังคาจะเปิดเฉพาะส่วนที่มองลอดประตูที่เปิด/หน้าต่างเข้าไปเห็น เมื่อเข้าไปในบ้านหลังคาจะหาย ต้องวาดกำแพงและประตูของบ้านไว้" })));
-    p.append(card("การเดิน", switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "DM เดินทะลุได้เสมอ")));
+    p.append(card("การเดิน", switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "สำหรับผู้เล่น"),
+      switchRow("กัน GM ด้วย", async () => !!(await sceneMeta()).blockGM, v => setScene({ blockGM: v }), "เปิดไว้ตอนทดสอบกำแพง/หน้าต่าง")));
   });
 
   // ───────── DM · แท็บระบบ ─────────

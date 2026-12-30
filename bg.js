@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof } from "./roof.js";
 
-const VERSION = "3.51";
+const VERSION = "3.54";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -57,6 +57,26 @@ const onSeg = (p, [a, b]) => {
 function crosses(a, b, [c, d]) {
   const side = (p, q, r) => Math.sign((q.x-p.x)*(r.y-p.y) - (q.y-p.y)*(r.x-p.x));
   return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+}
+// มีทางเดินอ้อมจาก a ไป b โดยไม่ข้ามกำแพงไหม (การย้ายปกติรู้แค่จุดเริ่มกับจุดปล่อย)
+function reachable(a, b, walls, dpi) {
+  const step = dpi / 4, pad = dpi * 10, key = (i, j) => i + "," + j;
+  const x0 = Math.min(a.x, b.x) - pad, x1 = Math.max(a.x, b.x) + pad, y0 = Math.min(a.y, b.y) - pad, y1 = Math.max(a.y, b.y) + pad;
+  const near = walls.filter(([p, q]) => Math.max(p.x, q.x) >= x0 && Math.min(p.x, q.x) <= x1 && Math.max(p.y, q.y) >= y0 && Math.min(p.y, q.y) <= y1);
+  const open = [{ i: 0, j: 0, p: a, h: 0 }], done = new Set([key(0, 0)]);
+  for (let n = 0; open.length && n < 6000; n++) {
+    let best = 0;
+    for (let k = 1; k < open.length; k++) if (open[k].h < open[best].h) best = k;
+    const c = open.splice(best, 1)[0];
+    if (Math.hypot(b.x - c.p.x, b.y - c.p.y) <= step * 1.5 && !near.some(s => crosses(c.p, b, s))) return true;
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const i = c.i + di, j = c.j + dj, p = { x: a.x + i * step, y: a.y + j * step };
+      if (done.has(key(i, j)) || p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+      if (near.some(s => segDist(p, s) < dpi * 0.03 || crosses(c.p, p, s))) continue;
+      done.add(key(i, j)); open.push({ i, j, p, h: Math.hypot(b.x - p.x, b.y - p.y) });
+    }
+  }
+  return false;
 }
 // ขนาดโทเคน (จำนวนช่อง)
 const cellsOf = t => Math.max(1, Math.max(t.image.width * Math.abs(t.scale.x), t.image.height * Math.abs(t.scale.y)) / t.grid.dpi);
@@ -205,7 +225,7 @@ const stuck = new Map();   // id ของบนเครื่อง -> { token
 let releasing = null;
 async function stick(ids) {
   for (const i of drawn || []) {
-    const m = meta(i), token = m.grip || m.lamp;
+    const m = meta(i), token = m.grip;   // แสงไม่ผูกตรงนี้ ดู unhook
     if (!ids.includes(token) || !drawn.some(g => meta(g).grip === token)) continue;
     stuck.set(i.id, { token, parent: m.lamp ? drawn.find(g => meta(g).grip === token).id : undefined });
   }
@@ -214,6 +234,12 @@ async function stick(ids) {
     i.attachedTo = stuck.get(i.id).token;
     i.disableAttachmentBehavior = ["ROTATION", "SCALE", "VISIBLE", "LOCKED", "COPY"];
   }));
+}
+// ปลดแสงของตัวที่ลากออกจากโทเคน ไม่งั้นแสงโดนเลื่อนสองทาง (Owlbear เลื่อนตาม + เราเลื่อนเอง)
+async function unhook(ids) {
+  const lamps = await OBR.scene.local.getItems(i => ids.includes(meta(i).lamp));
+  if (lamps.length) await OBR.scene.local.updateItems(lamps.map(l => l.id), list => list.forEach(l => { l.attachedTo = undefined; }));
+  held.clear();
 }
 function release() {
   if (!stuck.size) return releasing;
@@ -310,9 +336,11 @@ async function render() {
     const now = { x: t.position.x, y: t.position.y, lv: meta(t).up?.level ?? 1 }, prev = seen.get(t.id);
     seen.set(t.id, now);
     if (!prev || (prev.x === now.x && prev.y === now.y) || t.lastModifiedUserId !== me) continue;
-    if (!walked.delete(t.id) && !gm && sm[NS]?.block !== false && now.lv === prev.lv && ((now.lv === 1 && inClosed(now) && !inClosed(prev) && hiddenWalls.some(s => crosses(prev, now, s)))
-      || (now.lv === softWalls.lv && softWalls.list.some(s => crosses(prev, now, s))))) {
+    const stops = [...(now.lv === 1 && inClosed(now) && !inClosed(prev) ? hiddenWalls : []), ...(now.lv === softWalls.lv ? softWalls.list : [])];
+    if (!walked.delete(t.id) && (!gm || sm[NS]?.blockGM) && sm[NS]?.block !== false && now.lv === prev.lv
+      && stops.some(s => crosses(prev, now, s)) && !reachable(prev, now, stops, dpi)) {
       seen.set(t.id, prev);
+      OBR.notification.show("ติดกำแพง/หน้าต่าง จึงย้ายกลับ", "WARNING");
       await OBR.scene.items.updateItems([t.id], l => l.forEach(i => { i.position = { x: prev.x, y: prev.y }; }));
       continue;
     }
@@ -437,7 +465,7 @@ async function render() {
   // กำแพงของชั้นผู้ดู + แสงเกาะโทเคน: Owlbear คำนวณเงาเองแบบเรียลไทม์
   const marked = items.filter(i => meta(i).wall || meta(i).to);
   const viewLevel = role === "GM" && !preview ? level : up?.level ?? 1;
-  const block = sm[NS]?.block !== false && !gm;
+  const block = sm[NS]?.block !== false && (!gm || !!sm[NS]?.blockGM);
   const viewer = gm ? null : viewers[0];
   const walls1 = marked.filter(i => meta(i).wall);
   // เส้นรอบห้อง (นับช่องเปิดด้วย) ใช้ดูว่าจุดหนึ่งอยู่ "ในบ้าน" หรือแค่ใต้ชายคา
@@ -530,7 +558,7 @@ async function render() {
         for (const r of h.roofs) {
       const memo = roofMemo.get(r.id);
       let cut;
-      if (live && memo && Date.now() - memo.at < 120) {
+      if (live && memo && Date.now() - memo.at < (walk?.pos ? 500 : 120)) {
         cut = memo.cut;
         // รอบสุดท้ายต้องตามให้ทัน แม้เมาส์หยุดนิ่งแล้ว
         roofTimer ??= setTimeout(() => { roofTimer = null; lastSig = ""; update(); }, 130);
@@ -572,7 +600,7 @@ async function render() {
       const reach = reachOf(t, rangeOf(t)), radius = square ? reach * 1.45 : reach;
       out.push(buildLight().position(t.position).attachedTo(grips.get(t.id) ?? t.id).disableAttachmentBehavior(["ROTATION", "VISIBLE", "LOCKED"])
         .sourceRadius(dpi * 0.15).attenuationRadius(radius).falloff(0.02).lightType("PRIMARY")
-        .metadata({ [NS]: { ours: true, lamp: t.id, key: `light-${t.id}-${Math.round(radius)}-${grips.get(t.id) ?? ""}-${rest.get(t.id)}` } }).build());
+        .metadata({ [NS]: { ours: true, lamp: t.id, on: grips.get(t.id) ?? t.id, key: `light-${t.id}-${Math.round(radius)}-${grips.get(t.id) ?? ""}-${rest.get(t.id)}` } }).build());
     }
     if (square) for (const seg of squareOutline(lit.map(t => ({ id: t.id, p: t.position, r: reachOf(t, rangeOf(t)) })))) addWall(seg[0], seg[1], false, 0, seg.owner);
   }
@@ -633,7 +661,9 @@ async function render() {
   }));
   drawn = [...local.filter(i => want.has(meta(i).key)), ...add].map(i => ({ id: i.id, metadata: i.metadata }));
   lastSig = sig;
-  const info = { role, gm, preview: !!preview, viewLevel, mine: mine.length,
+  const lampOff = Math.max(0, ...local.filter(i => meta(i).lamp && i.position).map(i => { const t = tokens.find(x => x.id === meta(i).lamp);
+    return t ? Math.hypot(t.position.x - i.position.x, t.position.y - i.position.y) / dpi : 0; }));
+  const info = { role, lampOff: +lampOff.toFixed(2), gm, preview: !!preview, viewLevel, mine: mine.length,
     houses: houses.length, floors: houses.reduce((n, h) => n + h.levels.length - 1, 0), walls: out.filter(i => i.type === "WALL").length, lights: out.filter(i => i.type === "LIGHT").length, smoke, block, roofView,
     doors: allDoors, doorIcons: icons, roofImages: houses.reduce((n, h) => n + h.roofs.length, 0), roofedHouses: roofed.length, cutSize,
     tokenAt: mine[0] ? [Math.round(mine[0].position.x), Math.round(mine[0].position.y)] : null,
@@ -757,30 +787,41 @@ async function pressSelected(selection) {
   await press(meta(hit).button);
 }
 
-// หลังปล่อยโทเคน (รวมตอนดูดเข้ากริด) วางแสงกลับให้ตรงตัวโทเคนจริงเสมอ
-// ระหว่างลากเราย้ายแสงเอง ถ้าไม่วางกลับ แสงจะค้างอยู่จุดก่อนดูดเข้ากริด
+// หลังโทเคนย้าย: สร้างแสงใหม่ตรงตำแหน่งจริง
+// การเลื่อนแสงเดิมซ้อนกับการเกาะโทเคนของ Owlbear ทำให้ภาพวงแสงเยื้องได้ แม้ข้อมูลตำแหน่งจะถูก
 let settleTimers = [];
+const lampAt = new Map();   // id โทเคน -> ตำแหน่งที่สร้างแสงไว้ล่าสุด
 function settleSoon() {
   settleTimers.forEach(clearTimeout);
-  settleTimers = [120, 500].map(ms => setTimeout(() => settleLamps().catch(console.warn), ms));
+  settleTimers = [150, 600].map(ms => setTimeout(() => settleLamps().catch(console.warn), ms));
 }
 async function settleLamps() {
   if (walk?.pos || remotes.size || !(await OBR.scene.isReady())) return;
-  const lamps = await OBR.scene.local.getItems(i => !!meta(i).lamp);
-  if (!lamps.length) return;
-  const tokens = new Map((await OBR.scene.items.getItems(lamps.map(l => meta(l).lamp))).map(t => [t.id, t.position]));
-  const off = lamps.filter(l => { const p = tokens.get(meta(l).lamp); return p && Math.hypot(p.x - l.position.x, p.y - l.position.y) > 0.5; });
-  if (off.length) await OBR.scene.local.updateItems(off.map(l => l.id), list => list.forEach(l => { l.position = { ...tokens.get(meta(l).lamp) }; }));
+  if (running) return settleSoon();
+  running = true;   // กันไม่ให้ render เพิ่ม/ลบแสงชนกัน
+  try {
+    const lamps = await OBR.scene.local.getItems(i => !!meta(i).lamp);
+    if (!lamps.length) return;
+    const tokens = new Map((await OBR.scene.items.getItems(lamps.map(l => meta(l).lamp))).map(t => [t.id, t.position]));
+    const spot = p => `${Math.round(p.x)},${Math.round(p.y)}`;
+    const stale = lamps.filter(l => { const p = tokens.get(meta(l).lamp); return p && (!l.attachedTo || lampAt.get(meta(l).lamp) !== spot(p)); });
+    if (!stale.length) return;
+    // เพิ่มดวงใหม่ก่อนค่อยลบดวงเก่า จอจะได้ไม่มืดวาบ
+    await OBR.scene.local.addItems(stale.map(l => ({ ...l, id: `hf-${crypto.randomUUID()}`, attachedTo: meta(l).on, position: { ...tokens.get(meta(l).lamp) } })));
+    await OBR.scene.local.deleteItems(stale.map(l => l.id));
+    for (const l of stale) lampAt.set(meta(l).lamp, spot(tokens.get(meta(l).lamp)));
+    drawn = null; held.clear(); lastSig = ""; again = true;
+  } finally { running = false; if (again) update(); }
 }
 
 let timer = null, lastRun = 0;
 function update() {
   if (running) { again = true; return; }
   if (timer) return;
-  const gap = walk?.pos ? 100 : remotes.size ? 33 : 40;   // ระหว่างลากอัปเดตถี่ขึ้น
+  // ระหว่างลาก คำนวณทั้งฉากให้ห่างขึ้น (แสงกับโทเคนเลื่อนแยกอยู่แล้ว) เครื่องช้ายิ่งเว้นนาน
+  const gap = walk?.pos ? Math.min(600, Math.max(200, cost * 3)) : remotes.size ? 33 : 40;   // ระหว่างลากอัปเดตถี่ขึ้น
   // เครื่องช้า: เว้นช่วงตามเวลาที่ใช้จริง ให้มีจังหวะรับเมาส์และส่งตำแหน่งโทเคน
-  const rest = walk?.pos ? Math.min(cost / 2, 50) : 0;
-  timer = setTimeout(run, Math.max(0, lastRun + Math.max(gap, rest) - Date.now()));
+  timer = setTimeout(run, Math.max(0, lastRun + gap - Date.now()));
 }
 async function run() {
   timer = null; running = true; again = false;
@@ -869,6 +910,18 @@ async function nearest(p, filter) {
     }
   return best;
 }
+// เกือบตรง (แนวนอน/ตั้ง/ทแยง 45°) = ดัดให้ตรง
+function straighten(a, p) {
+  if (!snapOn) return p;
+  const dx = p.x - a.x, dy = p.y - a.y, ang = Math.atan2(dy, dx), to = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
+  if (Math.abs(ang - to) > 7 * Math.PI / 180) return p;
+  const c = Math.round(Math.cos(to) * 1e6) / 1e6, s = Math.round(Math.sin(to) * 1e6) / 1e6;
+  const len = (dx * c + dy * s) / (c * c + s * s);
+  return { x: a.x + c * len, y: a.y + s * len };
+}
+// มุม/ปลายกำแพงเดิมที่อยู่ใกล้ ให้ต่อกันสนิท
+const cornerAt = (p, segs, max) => { const q = segs.flat().filter(v => Math.hypot(p.x - v.x, p.y - v.y) < max)
+  .sort((a, b) => Math.hypot(p.x - a.x, p.y - a.y) - Math.hypot(p.x - b.x, p.y - b.y))[0]; return q && { x: q.x, y: q.y }; };
 const ptsFor = (kind, a, b) => isRect(kind) ? [{ ...a }, { x: b.x, y: a.y }, { ...b }, { x: a.x, y: b.y }] : [{ ...a }, { ...b }];
 // ของที่ต้องแก้ไขภายหลังทั้งหมดใช้ชนิด CURVE เพราะ Owlbear ปฏิเสธการอัปเดตเส้น LINE
 function shape(kind, a, b) {
@@ -931,18 +984,22 @@ async function createWalkTool() {
       group: group.map(i => ({ id: i.id, start: { ...i.position }, lv: meta(i).up?.level ?? 1, walls: [] })),
       traps: items.filter(s => meta(s).auto && meta(s).to) });
     // โหมดนี้ย้ายโทเคนเอง จึงต้องกันกำแพงเอง
-    if (role !== "GM" && sm[NS]?.block !== false) {
+    if ((role !== "GM" || sm[NS]?.blockGM) && sm[NS]?.block !== false) {
       const marks = items.filter(i => meta(i).wall);
       group.forEach((i, k) => { d.group[k].walls = walkBlock(wallSegs(marks, meta(i).up?.level ?? 1, dpi)); });
     }
     await releasing;
     await stick(group.map(i => i.id)).catch(console.warn);
+    await unhook(group.map(i => i.id)).catch(console.warn);
+    d.items = group;
     [d.update, d.stop] = await OBR.interaction.startItemInteraction(group);
+    d.since = Date.now();
     if (walk === d) watchGrips(false);
   };
   // a, b = ตำแหน่งของตัวที่จับ ตัวอื่นในกลุ่มขยับเท่ากัน ติดกำแพงตัวเดียว = หยุดทั้งกลุ่ม
   const shift = (d, m, p) => ({ x: m.start.x + p.x - d.start.x, y: m.start.y + p.y - d.start.y });
-  const free = (d, a, b) => d.group.every(m => !m.walls.some(s => crosses(shift(d, m, a), shift(d, m, b), s)));
+  const free = (d, a, b) => d.group.every(m => !m.walls.some(s => crosses(shift(d, m, a), shift(d, m, b), s)
+    || (segDist(shift(d, m, b), s) < d.dpi * 0.03 && segDist(shift(d, m, a), s) >= d.dpi * 0.03)));
   const place = (d, p) => list => list.forEach(i => { const m = d.group.find(g => g.id === i.id); if (m) i.position = shift(d, m, p); });
   // เส้นทางลากช่วงนี้โดนหลุม/วาร์ปไหม (ตัวที่ยืนบนหลุมอยู่แล้วไม่นับ)
   const sprung = (d, a, b) => {
@@ -969,7 +1026,7 @@ async function createWalkTool() {
         seen.set(i.id, { x: i.position.x, y: i.position.y, lv: fell ? dest.level : g.lv });
       }));
       OBR.notification.show(dest.level < m.lv ? `ร่วงลงไป${levelName(dest.level)}!` : dest.level > m.lv ? `ถูกส่งขึ้น${levelName(dest.level)}!` : "ถูกวาร์ป!");
-    } finally { d.stop(); await release(); if (walk === d) walk = null; watchGrips(true); share({ end: d.group.map(g => g.id) }); lastSig = ""; update(); }
+    } finally { d.stop(); await release(); if (walk === d) walk = null; watchGrips(true); share({ end: d.group.map(g => g.id) }); lastSig = ""; update(); settleSoon(); }
   };
   // ดูดด้วยค่า snapping ของ Owlbear เอง (ไม่ส่งความไว = ใช้ค่าที่ผู้ใช้ตั้งไว้) เหมือนย้ายปกติ
   const snapped = (d, p) => {
@@ -979,13 +1036,18 @@ async function createWalkTool() {
   };
   const step = async (d, p) => {
     const raw = { x: d.start.x + p.x - d.from.x, y: d.start.y + p.y - d.from.y };
-    const next = await snapped(d, raw);
+    const next = raw;   // ตามเมาส์ทันที ไม่รอถาม Owlbear ทุกจังหวะ
     if (d.dead) return;
     // ชนกำแพงให้ไถลไปตามแนว ไม่ค้างอยู่กับที่
     const to = [next, { x: next.x, y: d.pos.y }, { x: d.pos.x, y: next.y }].find(q => free(d, d.pos, q));
     if (!to) return;
     const trap = sprung(d, d.pos, to);
     if (trap) { d.sprung = true; spring(d, trap).catch(console.error); return; }
+    if (Date.now() - d.since > 25000) {
+      d.stop();
+      [d.update, d.stop] = await OBR.interaction.startItemInteraction(d.items.map(i => ({ ...i, position: shift(d, d.group.find(m => m.id === i.id), d.pos) })));
+      d.since = Date.now();
+    }
     d.pos = to;
     d.update(place(d, to));
     carry(new Map(d.group.map(m => [m.id, shift(d, m, to)])));
@@ -1027,14 +1089,17 @@ async function createWalkTool() {
       if (!d.update) { walk = null; return; }
       if (await move(d, e.pointerPosition)) return;
       try {
-        const end = d.pos;   // วางตรงที่เห็นตอนลาก ไม่ดูดเพิ่มตอนปล่อย
+        const near = await snapped(d, d.pos), end = free(d, d.pos, near) ? near : d.pos;   // ดูดเข้ากริดตอนปล่อย
+        d.pos = end;
+        d.update(place(d, end));
+        await carry(new Map(d.group.map(m => [m.id, shift(d, m, end)])));
         if (end.x !== d.start.x || end.y !== d.start.y) d.group.forEach(m => walked.add(m.id));
         // บันทึกตำแหน่งก่อนจบการลาก โทเคนจะได้ไม่เด้งกลับที่เดิมชั่วขณะ
         try { await OBR.scene.items.updateItems(d.group.map(m => m.id), place(d, end)); }
         finally { d.stop(); }
-      } finally { await release(); walk = null; watchGrips(true); share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); }
+      } finally { await release(); walk = null; watchGrips(true); share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); settleSoon(); }
     },
-    onToolDragCancel: async () => { const d = walk; await d?.ready; if (d?.sprung) return; if (d) d.dead = true; d?.stop?.(); await release(); walk = null; watchGrips(true); if (d?.group) share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); },
+    onToolDragCancel: async () => { const d = walk; await d?.ready; if (d?.sprung) return; if (d) d.dead = true; d?.stop?.(); await release(); walk = null; watchGrips(true); if (d?.group) share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); settleSoon(); },
     onToolClick: (_, e) => {
       const p = e.pointerPosition, hit = hits.find(h => Math.hypot(p.x - h.x, p.y - h.y) <= h.r);
       if (!hit && e.target?.metadata?.[NS]?.grip) return true;   // คลิกตัวจับ = เลือกตามปกติ
@@ -1111,13 +1176,14 @@ async function createTools() {
         if (opening) {
           const stick = !!host && segDist(p, host) < dpi * 0.5;
           d.free = !stick;
-          d.start = stick ? onSeg(raw, host) : gs(raw);
-          d.end = stick ? onSeg(p, host) : gs(p);
+          d.start = stick ? onSeg(raw, host) : cornerAt(raw, walls, dpi * 0.2) || gs(raw);
+          d.end = stick ? onSeg(p, host) : cornerAt(p, walls, dpi * 0.2) || straighten(d.start, gs(p));
           return;
         }
-        const snap = q => { const near = kind === "wall" && closest(q, dpi * 0.25); return near ? onSeg(q, near) : gs(q); };
-        d.start = snap(raw);
-        d.end = snap(p);
+        if (isRect(kind)) { d.start = gs(raw); d.end = gs(p); return; }
+        const fixed = q => { const near = closest(q, dpi * 0.25); return cornerAt(q, walls, dpi * 0.2) || (near && onSeg(q, near)); };
+        d.start = fixed(raw) || gs(raw);
+        d.end = fixed(p) || straighten(d.start, gs(p));
       } };
       d.aim(raw);
       // เส้นตัวอย่างอยู่ชั้น CONTROL จึงไม่โดนหมอกบัง
@@ -1221,6 +1287,7 @@ async function createTools() {
         const dpi = await OBR.scene.grid.getDpi();
         gs = gs || await gridSnapper();
         let p = gs(e.pointerPosition);
+        if (pts.length) p = straighten(pts[pts.length - 1], p);
         const ref = shut ? pts[0] : pts[pts.length - 1];
         if (pts.length >= (shut ? 3 : 2) && Math.hypot(p.x - ref.x, p.y - ref.y) < dpi * 0.25) return finish();
         if (kind === "wall") { // ปลายกำแพงดูดเข้าหากำแพงเดิม
@@ -1234,7 +1301,7 @@ async function createTools() {
       onToolMove: (_, e) => {
         if (!pts.length || moving) return;
         moving = true;
-        run(() => pts.length ? show([...pts, gs ? gs(e.pointerPosition) : e.pointerPosition]) : null).then(() => { moving = false; });
+        run(() => pts.length ? show([...pts, straighten(pts[pts.length - 1], gs ? gs(e.pointerPosition) : e.pointerPosition)]) : null).then(() => { moving = false; });
       },
       onKeyDown: (_, e) => {
         if (e.key === "Enter") run(finish);
