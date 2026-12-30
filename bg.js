@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof } from "./roof.js";
 
-const VERSION = "3.47";
+const VERSION = "3.51";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -166,6 +166,69 @@ async function tuckSources(items, level, show) {
   return true;
 }
 
+// ───────── ของบนเครื่องที่ต้องเลื่อนตามโทเคนระหว่างลาก ─────────
+// ตัวจับ (โทเคนชั้นอื่นที่เห็นบนจอ) สำเนา และแสง ขยับทันทีตามเมาส์ ไม่รอคำนวณทั้งฉาก
+const rides = (m, id) => m.grip === id || m.lamp === id || !!m.key?.startsWith(`ghost-${id}-`) || !!m.key?.startsWith(`same-${id}-`)
+  || (!!m.key?.startsWith("eave-") && m.key.includes(`-${id}-`));
+const held = new Map();   // ของที่กำลังเลื่อน เก็บตัวเต็มไว้ จะได้ไม่ต้องถาม Owlbear ซ้ำทุกเฟรม
+let carrying = null, carryNext = null;
+function carry(moves) {
+  carryNext = moves;
+  return carrying ||= (async () => {
+    await null;
+    try {
+      while (carryNext) {
+        const now = carryNext; carryNext = null;
+        const to = new Map();
+        for (const i of drawn || []) for (const [id, pos] of now) if (rides(meta(i), id) && !stuck.has(i.id)) to.set(i.id, pos);
+        const missing = [...to.keys()].filter(id => !held.has(id));
+        if (missing.length) for (const i of await OBR.scene.local.getItems(missing)) held.set(i.id, i);
+        const list = [...to.keys()].map(id => held.get(id)).filter(Boolean)
+          .filter(i => Math.hypot(i.position.x - to.get(i.id).x, i.position.y - to.get(i.id).y) > 0.1);
+        if (!list.length) continue;
+        const moved = i => {
+          const position = { ...to.get(i.id) }, m = meta(i);
+          // ตัวจับต้องจำตำแหน่งใหม่ด้วย ไม่งั้นจะถูกนับว่าผู้ใช้ลากตัวจับเอง
+          return { position, metadata: m.grip ? { ...i.metadata, [NS]: { ...m, home: position } } : i.metadata };
+        };
+        const next = new Map(list.map(i => [i.id, moved(i)]));
+        await OBR.scene.local.updateItems(list, l => l.forEach(i => Object.assign(i, next.get(i.id))));
+        for (const i of list) held.set(i.id, { ...i, ...next.get(i.id) });
+      }
+    } catch (e) { held.clear(); console.warn(e); }
+    finally { carrying = null; }
+  })();
+}
+
+// ลากโทเคนชั้นอื่น: ผูกตัวจับกับแสงไว้กับโทเคนจริงชั่วคราว Owlbear จะเลื่อนให้เองเหมือนย้ายปกติ
+const stuck = new Map();   // id ของบนเครื่อง -> { token, parent เดิม }
+let releasing = null;
+async function stick(ids) {
+  for (const i of drawn || []) {
+    const m = meta(i), token = m.grip || m.lamp;
+    if (!ids.includes(token) || !drawn.some(g => meta(g).grip === token)) continue;
+    stuck.set(i.id, { token, parent: m.lamp ? drawn.find(g => meta(g).grip === token).id : undefined });
+  }
+  if (!stuck.size) return;
+  await OBR.scene.local.updateItems([...stuck.keys()], l => l.forEach(i => {
+    i.attachedTo = stuck.get(i.id).token;
+    i.disableAttachmentBehavior = ["ROTATION", "SCALE", "VISIBLE", "LOCKED", "COPY"];
+  }));
+}
+function release() {
+  if (!stuck.size) return releasing;
+  return releasing = (async () => {
+    const tokens = await OBR.scene.items.getItems([...new Set([...stuck.values()].map(v => v.token))]);
+    const at = new Map(tokens.map(t => [t.id, t.position]));
+    await OBR.scene.local.updateItems([...stuck.keys()], l => l.forEach(i => {
+      const v = stuck.get(i.id), p = at.get(v.token), m = meta(i);
+      i.attachedTo = v.parent;
+      if (p) i.position = { ...p };
+      if (m.grip && p) i.metadata[NS] = { ...m, home: { ...p } };
+    }));
+  })().catch(console.warn).finally(() => { stuck.clear(); held.clear(); });
+}
+
 // ───────── วาดผลบนเครื่องของแต่ละคน ─────────
 async function render() {
   if (!(await OBR.scene.isReady())) return;
@@ -232,7 +295,7 @@ async function render() {
     lastSig = ""; again = true; return;
   }
   // ปล่อยโทเคนตรงที่ไม่มีพื้นของชั้นนั้น = ตกไปชั้นที่อยู่ข้างใต้
-  const fallers = tokens.filter(t => meta(t).up && (role === "GM" || mine.some(m => m.id === t.id)))
+  const fallers = live ? [] : tokens.filter(t => meta(t).up && (role === "GM" || mine.some(m => m.id === t.id)))
     .map(t => ({ t, to: landing(houses, t.position, meta(t).up.level, meta(t).up.house, dpi * 0.25) }))
     .filter(f => f.to.level !== meta(f.t).up.level || f.to.house !== meta(f.t).up.house);
   if (!live && fallers.length) {
@@ -307,9 +370,9 @@ async function render() {
       // แผ่นมืดรองใต้ชั้นที่เลือก คลุมกรอบรวมของทุกชั้น
       const x = h.parts.flatMap(n => [n.b.x0, n.b.x1]), y = h.parts.flatMap(n => [n.b.y0, n.b.y1]);
       const c = [[Math.min(...x), Math.min(...y)], [Math.max(...x), Math.min(...y)], [Math.max(...x), Math.max(...y)], [Math.min(...x), Math.max(...y)]].map(([x, y]) => ({ x, y }));
-      out.push(buildPath().commands(trace(c)).fillColor("#000000").fillOpacity(0.8).strokeOpacity(0).strokeWidth(0).layer("ATTACHMENT").zIndex(1).locked(true).disableHit(true)
+      out.push(buildPath().commands(trace(c)).fillColor("#000000").fillOpacity(0.8).strokeOpacity(0).strokeWidth(0).layer("ATTACHMENT").zIndex(1).disableAutoZIndex(true).locked(true).disableHit(true)
         .metadata({ [NS]: { ours: true, key: "back" + JSON.stringify(c) } }).build());
-      for (const f of h.floors(level)) out.push(copy(`dm-${f.id}`, f, { layer: "ATTACHMENT", zIndex: 2, visible: true }));
+      for (const f of h.floors(level)) out.push(copy(`dm-${f.id}`, f, { layer: "ATTACHMENT", zIndex: 2, disableAutoZIndex: true, visible: true }));
     }
     for (const p of items.filter(isProp)) if ((meta(p).fl ?? 1) === level && within(p)) propCopy(p);
     for (const t of tokens) {
@@ -555,14 +618,12 @@ async function render() {
     if (!cutSize) OBR.notification.show("เจาะหลังคาไม่ได้ จะแสดงหลังคาเต็มแทน", "WARNING");
     return;
   }
-  // ย้ายแสงก่อน ไม่ให้ต้องรอรูปหลังคา
-  const lamps = new Map();
-  if (live && !gm) for (const i of [...local.filter(i => want.has(meta(i).key)), ...add]) for (const [id, pos] of moves) if (meta(i).key.startsWith(`light-${id}-`)) lamps.set(i.id, pos);
-  if (lamps.size) await OBR.scene.local.updateItems([...lamps.keys()], l => l.forEach(i => { i.position = lamps.get(i.id); }));
+  // ย้ายแสง/สำเนาก่อน ไม่ให้ต้องรอรูปหลังคา
+  if (live) await carry(moves); else held.clear();
   // รอให้รูปใหม่โหลดก่อนลบรูปเก่า หลังคาจะได้ไม่กะพริบ
   if (drop.length && add.some(i => meta(i).key.startsWith("roof"))) await new Promise(r => setTimeout(r, live ? 40 : 150));
   if (drop.length) await OBR.scene.local.deleteItems(drop);
-  const behindGrip = local.filter(i => meta(i).grip && want.has(meta(i).key)).filter(i => {
+  const behindGrip = local.filter(i => meta(i).grip && want.has(meta(i).key) && !moves.has(meta(i).grip) && !stuck.has(i.id)).filter(i => {
     const t = tokens.find(x => x.id === meta(i).grip), h = meta(i).home;
     return t && h && Math.hypot(t.position.x - h.x, t.position.y - h.y) > 0.5;
   });
@@ -678,7 +739,7 @@ async function useDoor(door) {
 }
 // ลากตัวจับเสร็จ -> ย้ายโทเคนตัวจริงไปที่เดียวกัน
 async function dropGrips(locals) {
-  const moved = locals.filter(i => meta(i).grip && meta(i).home && Math.hypot(i.position.x - meta(i).home.x, i.position.y - meta(i).home.y) > 0.5);
+  const moved = locals.filter(i => !stuck.has(i.id) && meta(i).grip && meta(i).home && Math.hypot(i.position.x - meta(i).home.x, i.position.y - meta(i).home.y) > 0.5);
   if (!moved.length) return;
   const to = new Map(moved.map(i => [meta(i).grip, { ...i.position }]));
   await OBR.scene.items.updateItems([...to.keys()], l => l.forEach(i => { i.position = to.get(i.id); }));
@@ -716,7 +777,7 @@ let timer = null, lastRun = 0;
 function update() {
   if (running) { again = true; return; }
   if (timer) return;
-  const gap = walk?.pos ? 16 : remotes.size ? 33 : 40;   // ระหว่างลากอัปเดตถี่ขึ้น
+  const gap = walk?.pos ? 100 : remotes.size ? 33 : 40;   // ระหว่างลากอัปเดตถี่ขึ้น
   // เครื่องช้า: เว้นช่วงตามเวลาที่ใช้จริง ให้มีจังหวะรับเมาส์และส่งตำแหน่งโทเคน
   const rest = walk?.pos ? Math.min(cost / 2, 50) : 0;
   timer = setTimeout(run, Math.max(0, lastRun + Math.max(gap, rest) - Date.now()));
@@ -874,7 +935,10 @@ async function createWalkTool() {
       const marks = items.filter(i => meta(i).wall);
       group.forEach((i, k) => { d.group[k].walls = walkBlock(wallSegs(marks, meta(i).up?.level ?? 1, dpi)); });
     }
+    await releasing;
+    await stick(group.map(i => i.id)).catch(console.warn);
     [d.update, d.stop] = await OBR.interaction.startItemInteraction(group);
+    if (walk === d) watchGrips(false);
   };
   // a, b = ตำแหน่งของตัวที่จับ ตัวอื่นในกลุ่มขยับเท่ากัน ติดกำแพงตัวเดียว = หยุดทั้งกลุ่ม
   const shift = (d, m, p) => ({ x: m.start.x + p.x - d.start.x, y: m.start.y + p.y - d.start.y });
@@ -905,7 +969,7 @@ async function createWalkTool() {
         seen.set(i.id, { x: i.position.x, y: i.position.y, lv: fell ? dest.level : g.lv });
       }));
       OBR.notification.show(dest.level < m.lv ? `ร่วงลงไป${levelName(dest.level)}!` : dest.level > m.lv ? `ถูกส่งขึ้น${levelName(dest.level)}!` : "ถูกวาร์ป!");
-    } finally { d.stop(); if (walk === d) walk = null; share({ end: d.group.map(g => g.id) }); lastSig = ""; update(); }
+    } finally { d.stop(); await release(); if (walk === d) walk = null; watchGrips(true); share({ end: d.group.map(g => g.id) }); lastSig = ""; update(); }
   };
   // ดูดด้วยค่า snapping ของ Owlbear เอง (ไม่ส่งความไว = ใช้ค่าที่ผู้ใช้ตั้งไว้) เหมือนย้ายปกติ
   const snapped = (d, p) => {
@@ -924,8 +988,11 @@ async function createWalkTool() {
     if (trap) { d.sprung = true; spring(d, trap).catch(console.error); return; }
     d.pos = to;
     d.update(place(d, to));
+    carry(new Map(d.group.map(m => [m.id, shift(d, m, to)])));
     if (Date.now() - sentAt > 80) { sentAt = Date.now(); share({ moves: d.group.map(m => ({ id: m.id, pos: shift(d, m, to) })) }); }
-    update();
+    const cell = `${Math.round(to.x * 2 / d.dpi)},${Math.round(to.y * 2 / d.dpi)}`;
+    if (cell !== d.cell) { d.cell = cell; update(); }
+    clearTimeout(d.idle); d.idle = setTimeout(update, 120);
   };
   // คำนวณทีละจุด ใช้ตำแหน่งเมาส์ล่าสุดเสมอ จะได้ไม่สลับลำดับกัน / คืน true = โดนหลุม การลากจบแล้ว
   const move = (d, p) => {
@@ -951,7 +1018,7 @@ async function createWalkTool() {
     preventDrag: { target: [
       { key: "layer", value: "CHARACTER", operator: "!=", coordinator: "&&" }, { key: ["metadata", NS, "grip"], value: undefined, coordinator: "||" },
       { key: "type", value: "IMAGE", operator: "!=", coordinator: "&&" }, { key: ["metadata", NS, "grip"], value: undefined }] },
-    onToolDragStart: (_, e) => { const d = walk = {}; d.ready = begin(d, e).then(() => { if (walk !== d || !d.last) return; if (d.pan) return pan(d, d.last); if (d.update) move(d, d.last); }).catch(console.error); },
+    onToolDragStart: (_, e) => { const d = walk = {}; watchGrips(true); held.clear(); d.ready = begin(d, e).then(() => { if (walk !== d || !d.last) return; if (d.pan) return pan(d, d.last); if (d.update) move(d, d.last); }).catch(console.error); },
     onToolDragMove: (_, e) => { if (!walk) return; walk.last = e.pointerPosition; if (walk.pan) return void pan(walk, walk.last).catch(console.warn); if (walk.update) move(walk, walk.last); },
     onToolDragEnd: async (_, e) => {
       const d = walk;
@@ -965,9 +1032,9 @@ async function createWalkTool() {
         // บันทึกตำแหน่งก่อนจบการลาก โทเคนจะได้ไม่เด้งกลับที่เดิมชั่วขณะ
         try { await OBR.scene.items.updateItems(d.group.map(m => m.id), place(d, end)); }
         finally { d.stop(); }
-      } finally { walk = null; share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); }
+      } finally { await release(); walk = null; watchGrips(true); share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); }
     },
-    onToolDragCancel: async () => { const d = walk; await d?.ready; if (d?.sprung) return; if (d) d.dead = true; d?.stop?.(); walk = null; if (d?.group) share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); },
+    onToolDragCancel: async () => { const d = walk; await d?.ready; if (d?.sprung) return; if (d) d.dead = true; d?.stop?.(); await release(); walk = null; watchGrips(true); if (d?.group) share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); },
     onToolClick: (_, e) => {
       const p = e.pointerPosition, hit = hits.find(h => Math.hypot(p.x - h.x, p.y - h.y) <= h.r);
       if (!hit && e.target?.metadata?.[NS]?.grip) return true;   // คลิกตัวจับ = เลือกตามปกติ
@@ -1134,7 +1201,10 @@ async function createTools() {
       .strokeColor(COLORS[kind]).strokeWidth(8).layer("DRAWING").locked(false)
       .metadata({ [NS]: { wall: kind, level: kind === "house" ? 0 : level, ...topNow(level, kind) } }).build();
     const show = async p => {
-      if (!preview) { const c = curve(p, false); preview = c.id; await OBR.scene.local.addItems([c]); }
+      if (!preview) {
+        const c = curve(p, false); c.layer = "CONTROL"; c.style.strokeWidth = 12; c.locked = true; c.disableHit = true;
+        preview = c.id; await OBR.scene.local.addItems([c]);
+      }
       else await OBR.scene.local.updateItems([preview], l => l.forEach(i => { i.points = p; }));
     };
     const reset = async () => { if (preview) await OBR.scene.local.deleteItems([preview]); pts = []; preview = null; };
@@ -1251,10 +1321,16 @@ async function createTools() {
     } });
 }
 
+// ฟังการลากตัวจับด้วย Move ปกติ ปิดไว้ระหว่างเดินเรียลไทม์ (ทุกการขยับจะส่งของบนเครื่องทั้งหมดกลับมา)
+let unwatch = null;
+function watchGrips(on) {
+  if (on) unwatch ||= OBR.scene.local.onChange(l => dropGrips(l).catch(console.error));
+  else { unwatch?.(); unwatch = null; }
+}
 const changed = () => { frame = null; changes++; update(); settleSoon(); };
 OBR.onReady(() => {
   OBR.scene.items.onChange(changed);
-  OBR.scene.local.onChange(l => dropGrips(l).catch(console.error));
+  watchGrips(true);
   OBR.broadcast.onMessage(LOCKED, async ({ data }) => {
     if ((await OBR.player.getRole()) === "GM") OBR.notification.show(`${data.name} ลองเปิดประตูที่ล็อก (${levelName(data.level)})`);
   });

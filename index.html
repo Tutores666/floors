@@ -37,7 +37,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.47", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.51", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -49,7 +49,8 @@ const button = (text, fn, cls = "") => {
 };
 const selected = async () => { const ids = await OBR.player.getSelection(); if (!ids?.length) throw new Error("เลือกของบนแมพก่อน"); return ids; };
 const edit = (ids, fn) => OBR.scene.items.updateItems(ids, list => list.forEach(fn));
-const fail = (name, e) => app.append($("div", { className: "err", textContent: `⚠ ${name}: ${e?.message || JSON.stringify(e)}` }));
+const sceneMsg = e => (e?.error?.name || e?.name) === "MissingDataError" ? "ยังไม่มีฉากที่เปิดอยู่" : null;
+const fail = (name, e) => app.append($("div", { className: "err", textContent: `⚠ ${name}: ${sceneMsg(e) || e?.message || JSON.stringify(e)}` }));
 window.addEventListener("unhandledrejection", e => fail("ผิดพลาด", e.reason));
 window.addEventListener("error", e => fail("ผิดพลาด", e.error || { message: e.message }));
 const part = async (name, fn) => { try { await fn(); } catch (e) { fail(name, e); } };
@@ -92,6 +93,14 @@ OBR.onReady(async () => {
     return;
   }
 
+  // ยังไม่มีฉากที่เปิดอยู่ (เพิ่งเข้าห้อง/ยังไม่ได้เลือกฉาก): API ของฉากจะ error "No scene found" จึงรอฉากก่อนแล้วโหลดแผงใหม่เอง
+  if (!(await OBR.scene.isReady())) {
+    app.replaceChildren($("div", { className: "card" }, $("h6", { textContent: "House Floors" }),
+      "ยังไม่มีฉากที่เปิดอยู่ในห้องนี้ เลือกหรือสร้างฉากก่อน แผงจะโหลดให้เองเมื่อฉากพร้อม"));
+    OBR.scene.onReadyChange(ready => { if (ready) location.reload(); });
+    return;
+  }
+  OBR.scene.onReadyChange(() => location.reload());   // สลับฉาก/ฉากหาย: โหลดแผงใหม่ให้ตรงกับฉากปัจจุบัน
   app.replaceChildren();
   const role = await OBR.player.getRole(), me = await OBR.player.getId();
   const head = $("div", { className: "top" }, $("b", { textContent: "House Floors" }), $("span", { textContent: "v" + VERSION }));
