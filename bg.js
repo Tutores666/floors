@@ -1,8 +1,8 @@
 import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLabel, Command } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
-import { sightArea, cutRoof, warmRoof } from "./roof.js";
+import { sightArea, cutRoof, warmRoof, loadError } from "./roof.js";
 
-const VERSION = "3.57";
+const VERSION = "3.61";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -391,9 +391,17 @@ async function render() {
   const floorAt = l => up ? connected(houses, l, home, main.position, dpi * 0.25) : [];
   const isFloor = n => meta(n.item).floor !== undefined;
 
-  const propCopy = p => out.push(copy(`prop-${p.id}-${p.lastModified}`, p, { layer: p.attachedTo ? "NOTE" : "ATTACHMENT", zIndex: p.attachedTo ? meta(p).z0?.zIndex ?? p.zIndex : 4, visible: meta(p).fv !== false, disableAttachmentBehavior: ["VISIBLE"] }));
+  // ของบนหลังคาต้องอยู่เหนือรูปหลังคา (หลังคาใช้ลำดับ 10 ขึ้นไป)
+  const propZ = p => (meta(p).fl ?? 1) > 1 && openAt(houses, meta(p).fl, p.position) ? 100 : 4;
+  const propCopy = p => out.push(copy(`prop-${p.id}-${p.lastModified}-${propZ(p)}`, p, { layer: p.attachedTo ? "NOTE" : "ATTACHMENT", zIndex: p.attachedTo ? meta(p).z0?.zIndex ?? p.zIndex : propZ(p), disableAutoZIndex: true, visible: meta(p).fv !== false, disableAttachmentBehavior: ["VISIBLE"] }));
+  // ลำดับซ้อนระหว่างหลังคาหลายผืน: ใช้ลำดับเดิมของรูป แต่เป็นเลขเล็กๆ จะได้ไม่ทับโทเคนที่ยืนบนหลังคา
+  const roofOrder = houses.flatMap(h => h.roofs).sort((a, b) => (meta(a).z0?.zIndex ?? a.zIndex) - (meta(b).z0?.zIndex ?? b.zIndex)).map(r => r.id);
+  const roofZ = r => 10 + roofOrder.indexOf(r.id);
+  const roofLv = (h, r) => h.parts.find(n => n.item.id === r.id).lv;
+  // จอ DM: หลังคาของชั้นที่กำลังดู (โทเคนบนหลังคาจะได้เห็นว่ายืนอยู่บนอะไร)
+  const dmRoofs = h => { for (const r of h.roofs) if (roofLv(h, r) === level) out.push(copy(`dmroof-${r.id}`, r, { layer: "ATTACHMENT", zIndex: roofZ(r), disableAutoZIndex: true, visible: true })); };
   if (role === "GM" && !preview && pm[NS]?.focus !== false) {
-    const shown = houses.filter(h => h.levels.length > 1 && h.floors(level).length);
+    const shown = houses.filter(h => h.levels.length > 1 && (h.floors(level).length || h.roofs.some(r => roofLv(h, r) === level)));
     const within = i => shown.some(h => h.has(i.position));
     for (const h of shown) {
       // แผ่นมืดรองใต้ชั้นที่เลือก คลุมกรอบรวมของทุกชั้น
@@ -402,6 +410,7 @@ async function render() {
       out.push(buildPath().commands(trace(c)).fillColor("#000000").fillOpacity(0.8).strokeOpacity(0).strokeWidth(0).layer("ATTACHMENT").zIndex(1).disableAutoZIndex(true).locked(true).disableHit(true)
         .metadata({ [NS]: { ours: true, key: "back" + JSON.stringify(c) } }).build());
       for (const f of h.floors(level)) out.push(copy(`dm-${f.id}`, f, { layer: "ATTACHMENT", zIndex: 2, disableAutoZIndex: true, visible: true }));
+      dmRoofs(h);
     }
     for (const p of items.filter(isProp)) if ((meta(p).fl ?? 1) === level && within(p)) propCopy(p);
     for (const t of tokens) {
@@ -410,7 +419,10 @@ async function render() {
       if (meta(t).up) ghost(t);
       else if (within(t)) out.push(copy(`same-${t.id}-${t.image.url}-${rest.get(t.id)}`, t, { layer: "NOTE", attachedTo: t.id }));
     }
-  } else if (gm) tokens.filter(t => meta(t).up).forEach(ghost);
+  } else if (gm) {
+    if (role === "GM" && !preview && !sm[NS]?.showSources) houses.forEach(dmRoofs);
+    tokens.filter(t => meta(t).up).forEach(ghost);
+  }
   else if (up) {
     const here = floorAt(up.level);
     const holes = items.filter(i => meta(i).wall === "hole" && meta(i).level === up.level)
@@ -454,6 +466,7 @@ async function render() {
         .layer("ATTACHMENT").zIndex(500).disableAutoZIndex(true).locked(true).disableHit(true)
         .metadata({ [NS]: { ours: true, key: "spback" + JSON.stringify(c) } }).build());
       for (const f of spread.floors(lv)) put(f.id, f, { layer: "ATTACHMENT", zIndex: 501 });
+      for (const r of spread.roofs) if (roofLv(spread, r) === lv) put(r.id, r, { layer: "ATTACHMENT", zIndex: 501 });
       for (const p of items.filter(isProp)) if ((meta(p).fl ?? 1) === lv && meta(p).fv !== false && spread.has(p.position)) put(p.id, p, { layer: "ATTACHMENT", zIndex: 502 });
       const here = tokens.filter(t => (meta(t).up?.level ?? 1) === lv && (meta(t).up ? houseOfToken(houses, t) === spread : spread.has(t.position)));
       for (const t of here) { const u = meta(t).up; put(t.id, t, { layer: "NOTE", ...(u && { image: u.image, text: u.text, grid: u.grid || t.grid }) }); }
@@ -474,12 +487,15 @@ async function render() {
   const inBuildingRaw = i => { const pts = edges(points(i)).flatMap(([a, b]) => [a, along(a, b, 0.5), b]);
     return buildings.some(h => pts.every(p => h.has(p, dpi * 0.75))); };
   const inBuilding = i => S.inB.get(i.id) ?? S.inB.set(i.id, inBuildingRaw(i)).get(i.id);
-  const outline = S.outline ||= walls1.filter(i => meta(i).wall === "house" || inBuilding(i)).filter(i => meta(i).wall === "house" || (["wall", "door", "window", "gap"].includes(meta(i).wall) && meta(i).level === 1)).flatMap(i => edges(points(i)));
+  // ดูทีละเส้น: กำแพงยาวที่บางช่วงเลยขอบรูปหลังคา ช่วงที่อยู่ในบ้านยังนับ
+  const edgeIn = ([a, b]) => buildings.some(h => h.has(along(a, b, 0.5), dpi * 0.75));
+  const outline = S.outline ||= walls1.flatMap(i => meta(i).wall === "house" ? edges(points(i))
+    : ["wall", "door", "window", "gap"].includes(meta(i).wall) && meta(i).level === 1 ? edges(points(i)).filter(edgeIn) : []);
   const indoors = (h, p) => {
     if (!h.has(p)) return false;
     // นับเฉพาะกำแพงของบ้านหลังนี้ ไม่งั้นยืนใต้ชายคาข้างตึกอื่นจะถูกนับว่าอยู่ในบ้าน
     const own = outline.filter(s => h.has(along(s[0], s[1], 0.5), dpi * 0.5));
-    if (!own.length) return false;   // ไม่มีกำแพง = หลังคาเปล่า เปิดตามวงมองอย่างเดียว ไม่หายทั้งผืน
+    if (!own.length) return h.roofs.length > 0;   // มีหลังคาแต่ไม่ได้วาดกำแพง: เดินเข้าใต้หลังคา = เข้าบ้าน
     return [...Array(8)].filter((_, k) => { const q = { x: p.x + Math.cos(k*Math.PI/4 + 0.01)*dpi*100, y: p.y + Math.sin(k*Math.PI/4 + 0.01)*dpi*100 };
       return own.some(s => crosses(p, q, s)); }).length >= 7;
   };
@@ -519,7 +535,8 @@ async function render() {
   const onTop = !!up && openAt(houses, up.level, main.position, dpi * 0.25);
   const lifted = h => (up && !onTop && h === home) || mine.some(t => !meta(t).up && indoors(h, t.position));
   // หลังคาที่ยังต้องแสดงของบ้านนี้: เดินชั้นล่างในบ้าน = ไม่แสดง / อยู่ชั้นบน = ผืนที่อยู่ไม่สูงกว่าเรายังเห็น
-  const roofsOn = h => !lifted(h) ? h.roofs
+  const standing = h => onTop && h === home;   // ตัวที่คุมอยู่ยืนบนหลังคา/พื้นกลางแจ้งของหลังนี้
+  const roofsOn = h => standing(h) || !lifted(h) ? h.roofs
     : mine.some(t => !meta(t).up && indoors(h, t.position)) ? []
     : h.roofs.filter(r => h.parts.find(n => n.item.id === r.id).lv <= up.level);
   const roofed = gm ? [] : houses.filter(h => roofsOn(h).length);
@@ -559,7 +576,8 @@ async function render() {
   let areaMemo = null;   // ยิงรังสีเฉพาะรอบที่ต้องเจาะหลังคาใหม่จริง
   const areas = () => areaMemo ||= roofView && cutSize ? eyes.map(eye => {
     const t = viewers.find(v => v.id === eye.id), e = { ...eye, r: reachOf(t, Math.min(rangeOf(t), 60)) };   // รัศมีเดียวกับแสง
-    return sightArea(live ? { ...e, p: { x: near(e.p.x), y: near(e.p.y) } } : e, sight);
+    // ใช้กำแพงชุดเดียวกับที่ส่งเข้าหมอก หลังคาจึงหายตรงที่หมอกเปิด (ปิดสวิตช์ = เจาะแค่ถึงกำแพงบ้าน)
+    return sightArea(live ? { ...e, p: { x: near(e.p.x), y: near(e.p.y) } } : e, !behind && sm[NS]?.roofRing !== false ? seeBlock([...segs, ...W.shell]) : sight);
   }) : [];
   if (!gm) for (const h of houses) for (const r of h.roofs) if (r.image) warmRoof(r.image.url);   // โหลดรูปหลังคารอไว้
   if (roofView) for (const h of roofed) {
@@ -573,13 +591,17 @@ async function render() {
       } else {
         cut = await cutRoof(r, areas(), dpi, live ? Math.min(256, cutSize) : cutSize).catch(e => { console.warn("เจาะหลังคาไม่ได้", e); return null; });
         roofMemo.set(r.id, { at: Date.now(), cut });
+        if (loadError && roofError !== loadError) { roofError = loadError; OBR.notification.show("เจาะหลังคาไม่ได้: " + loadError.slice(0, 160), "WARNING"); }
       }
-      out.push(copy(cut ? `roofcut-${roofLayer}-${r.id}-${cut.key}` : `roof-${roofLayer}-${r.id}`, r,
-        { layer: roofLayer, zIndex: 10 + r.zIndex, disableAutoZIndex: true, visible: true, ...(cut && { image: cut.image, grid: cut.grid }) }));
+      // ยืนอยู่บนผืนนี้หรือสูงกว่า: ต้องอยู่ใต้โทเคนเสมอ (โหมด "บ้านบัง" ใช้ชั้นบนสุดซึ่งจะทับโทเคน)
+      const layer = up && roofLv(h, r) <= up.level ? "ATTACHMENT" : roofLayer, z = roofZ(r);
+      out.push(copy(cut ? `roofcut-${layer}-${z}-${r.id}-${cut.key}` : `roof-${layer}-${z}-${r.id}`, r,
+        { layer, zIndex: z, disableAutoZIndex: true, visible: true, ...(cut && { image: cut.image, grid: cut.grid }) }));
     }
   }
   // ชายคาที่ยื่นออกมาต้องไม่ซ่อนของที่อยู่นอกกำแพง: วาดโทเคนและประตูที่มองเห็นทับบนหลังคา
   for (const h of roofed) {
+    if (standing(h)) continue;   // มองจากบนหลังคา ไม่เห็นคนใต้ชายคา
     for (const t of tokens) if (!meta(t).up && t.visible !== false && h.has(t.position) && !indoors(h, t.position) && (viewers.some(m => m.id === t.id) || sees(t.position)))
       out.push(copy(`eave-${topLayer}-${t.id}-${t.image.url}-${rest.get(t.id)}`, t, { layer: topLayer, attachedTo: t.id }));
     for (const i of walls1) if (meta(i).wall === "door" && meta(i).level === 1) for (const [a, b] of edges(points(i)))
@@ -1451,7 +1473,7 @@ OBR.onReady(() => {
     const key = JSON.stringify([p.role, p.metadata[NS], lv]);
     if (key !== lastPlayer) { lastPlayer = key; update(); }
   });
-  OBR.tool.onToolChange(t => { toolChangedAt = Date.now(); hud().catch(console.error); if (t !== lastTool) { lastTool = t; useLiveMove(t).catch(console.error); } });
+  OBR.tool.onToolChange(t => { hud().catch(console.error); if (t !== lastTool) { lastTool = t; useLiveMove(t).catch(console.error); } });
   OBR.player.getMetadata().then(m => { snapOn = m[NS + "/snap"] !== false; wallTop = Number(m[NS + "/wallTop"]) || 0; });
   OBR.player.setMetadata({ [NS + "/level"]: 1 });
   OBR.player.getRole().then(async r => {

@@ -30,11 +30,12 @@ export function sightArea(e, walls) {
 }
 
 const bitmaps = new Map(), cuts = new Map();
+export let loadError = "";   // โหลดรูปหลังคาไม่ได้ ให้ bg.js แจ้งเตือน
 const LIMIT = 180000;   // ความยาวสูงสุดของ data URL ต่อรูป
 const loadBitmap = url => {
   if (!bitmaps.has(url)) bitmaps.set(url, fetch(url, { mode: "cors" })
     .then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(b => createImageBitmap(b))
-    .catch(e => { console.warn("เจาะหลังคาไม่ได้", url, e); return null; }));
+    .catch(e => { console.warn("เจาะหลังคาไม่ได้", url, e); loadError = `โหลดรูปหลังคาไม่ได้ (${e.message || e})`; return null; }));
   return bitmaps.get(url);
 };
 export const warmRoof = url => { loadBitmap(url); };

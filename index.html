@@ -10,6 +10,7 @@ button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 button.danger{border-color:#7a3a45;color:var(--bad)}
 input,select{background:#161926;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
 input[type=number]{width:64px}
+input[placeholder="อัตโนมัติ"]{width:96px}
 .top{display:flex;align-items:center;justify-content:space-between;padding:10px 12px 4px}
 .top b{font-size:15px}.top span{color:var(--mute);font-size:11px}
 .tabs{display:flex;gap:4px;padding:6px 10px;position:sticky;top:0;background:var(--bg);z-index:3}
@@ -23,7 +24,7 @@ input[type=number]{width:64px}
 .tool{display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 2px;font-size:11px;text-align:center}
 .tool img{width:26px;height:26px}
 .sw{min-width:58px}
-.chip{display:inline-block;padding:1px 8px;border-radius:999px;background:#161926;border:1px solid var(--line);font-size:11px;color:var(--mute)}
+.chip{display:inline-block;padding:1px 8px;border-radius:8px;background:#161926;border:1px solid var(--line);font-size:11px;color:var(--mute)}
 .tok{display:flex;align-items:center;gap:6px;margin:6px 0;flex-wrap:wrap}
 .tok .name{flex:1;min-width:90px;font-weight:600}
 .tok button{padding:4px 8px;font-size:12px}
@@ -37,7 +38,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.57", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.61", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -201,6 +202,7 @@ OBR.onReady(async () => {
     panes.floor.append(card("มุมมองชั้นของ DM",
       $("div", { className: "row" }, $("span", { textContent: "ชั้นที่ดู" }), view.el),
       switchRow("โฟกัสชั้นที่ดูอยู่", async () => (await playerMeta()).focus !== false, v => setPlayer({ focus: v })),
+      switchRow("หลังคาหายตามหมอก", async () => (await sceneMeta()).roofRing !== false, v => setScene({ roofRing: v }), "ปิด = หายแค่ส่วนก่อนถึงกำแพงบ้าน"),
       switchRow("แสดงรูปชั้น/หลังคาต้นฉบับ (ไว้แก้)", async () => !!(await sceneMeta()).showSources, v => setScene({ showSources: v }), "ปิด = ซุกไว้ใต้แมพ ไม่เห็นจางๆ • เปิดก่อนเลือกรูปเพื่อแก้หรือล้างค่า"),
       $("div", { className: "row" }, $("span", { textContent: "ทุกชั้น (บ้านที่อยู่กลางจอ)" }), button("กางทุกชั้น", spread), button("หุบ", () => setPlayer({ spread: null })))));
   });
@@ -313,7 +315,7 @@ OBR.onReady(async () => {
       choice("อยู่นอกบ้าน (ทุกคน)", "behindBlock", [[false, "เห็นหลังบ้าน"], [true, "บ้านบัง"]]),
       choice("รูปทรงระยะมอง", "shape", [["circle", "วงกลม"], ["square", "ช่อง D&D"]]),
       switchRow("ผู้เล่นแชร์สายตากัน", async () => !!(await sceneMeta()).shared, v => setScene({ shared: v }), "ปิด = ต่างคนต่างเห็น • เปิด = เห็นรวมกันทั้งทีม (เฉพาะชั้นเดียวกัน)")));
-    p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "อยู่นอกบ้าน หลังคาจะเปิดเฉพาะส่วนที่มองลอดประตูที่เปิด/หน้าต่างเข้าไปเห็น เมื่อเข้าไปในบ้านหลังคาจะหาย ต้องวาดกำแพงและประตูของบ้านไว้" })));
+    p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "อยู่นอกบ้าน หลังคาจะเปิดเฉพาะส่วนที่มองลอดประตูที่เปิด/หน้าต่างเข้าไปเห็น เมื่อเข้าไปในบ้านหลังคาจะหาย • บ้านที่วาดกำแพงแล้ว ต้องวาดให้ล้อมครบ (ประตู/หน้าต่าง/ช่องเปิดนับด้วย) • บ้านที่ยังไม่วาดกำแพง เดินเข้าใต้หลังคา = หลังคาหาย" })));
     p.append(card("การเดิน", switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "สำหรับผู้เล่น"),
       switchRow("กัน GM ด้วย", async () => !!(await sceneMeta()).blockGM, v => setScene({ blockGM: v }), "เปิดไว้ตอนทดสอบกำแพง/หน้าต่าง")));
   });
