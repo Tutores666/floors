@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof } from "./roof.js";
 
-const VERSION = "3.54";
+const VERSION = "3.55";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -476,9 +476,11 @@ async function render() {
   const outline = S.outline ||= walls1.filter(i => meta(i).wall === "house" || inBuilding(i)).filter(i => meta(i).wall === "house" || (["wall", "door", "window", "gap"].includes(meta(i).wall) && meta(i).level === 1)).flatMap(i => edges(points(i)));
   const indoors = (h, p) => {
     if (!h.has(p)) return false;
-    if (!outline.some(s => h.has(along(s[0], s[1], 0.5), dpi * 0.5))) return true;   // บ้านที่ยังไม่วาดกำแพง
+    // นับเฉพาะกำแพงของบ้านหลังนี้ ไม่งั้นยืนใต้ชายคาข้างตึกอื่นจะถูกนับว่าอยู่ในบ้าน
+    const own = outline.filter(s => h.has(along(s[0], s[1], 0.5), dpi * 0.5));
+    if (!own.length) return false;   // ไม่มีกำแพง = หลังคาเปล่า เปิดตามวงมองอย่างเดียว ไม่หายทั้งผืน
     return [...Array(8)].filter((_, k) => { const q = { x: p.x + Math.cos(k*Math.PI/4 + 0.01)*dpi*100, y: p.y + Math.sin(k*Math.PI/4 + 0.01)*dpi*100 };
-      return outline.some(s => crosses(p, q, s)); }).length >= 7;
+      return own.some(s => crosses(p, q, s)); }).length >= 7;
   };
   const ownRange = t => Number(meta(t).range) || 0;   // ระยะรายโทเคน (ช่อง) ยังไม่ตั้ง = เห็นแค่ช่องตัวเอง
   const ranges = new Map();   // ใช้ซ้ำหลายจุดในรอบเดียว (ไอคอนประตู/แสง/กรอบสี่เหลี่ยม)
@@ -515,7 +517,11 @@ async function render() {
   // อยู่ข้างนอก = หลังคาถูกเจาะเฉพาะส่วนที่มองลอดประตูเปิด/หน้าต่างเข้าไปเห็น
   const onTop = !!up && openAt(houses, up.level, main.position, dpi * 0.25);
   const lifted = h => (up && !onTop && h === home) || mine.some(t => !meta(t).up && indoors(h, t.position));
-  const roofed = gm ? [] : houses.filter(h => h.roofs.length && !lifted(h));
+  // หลังคาที่ยังต้องแสดงของบ้านนี้: เดินชั้นล่างในบ้าน = ไม่แสดง / อยู่ชั้นบน = ผืนที่อยู่ไม่สูงกว่าเรายังเห็น
+  const roofsOn = h => !lifted(h) ? h.roofs
+    : mine.some(t => !meta(t).up && indoors(h, t.position)) ? []
+    : h.roofs.filter(r => h.parts.find(n => n.item.id === r.id).lv <= up.level);
+  const roofed = gm ? [] : houses.filter(h => roofsOn(h).length);
   const roofView = roofed.length > 0;
   const behind = !!sm[NS]?.behindBlock, roofLayer = behind ? "CONTROL" : "ATTACHMENT", topLayer = behind ? "CONTROL" : "NOTE";
   inClosed = p => roofed.some(h => indoors(h, p));
@@ -550,12 +556,13 @@ async function render() {
     ...(open ? walkBlock(wallSegs(marked.filter(i => meta(i).wall), 1, dpi)) : [])] };   // เอาออกจากหมอกแล้วยังต้องกันเดิน
   const step = dpi / 8, near = v => Math.round(v / step) * step;
   let areaMemo = null;   // ยิงรังสีเฉพาะรอบที่ต้องเจาะหลังคาใหม่จริง
-  const areas = () => areaMemo ||= roofView && cutSize ? eyes.map(e => sightArea(live ? { ...e, p: { x: near(e.p.x), y: near(e.p.y) } } : e, sight)) : [];
+  const areas = () => areaMemo ||= roofView && cutSize ? eyes.map(eye => {
+    const t = viewers.find(v => v.id === eye.id), e = { ...eye, r: reachOf(t, Math.min(rangeOf(t), 60)) };   // รัศมีเดียวกับแสง
+    return sightArea(live ? { ...e, p: { x: near(e.p.x), y: near(e.p.y) } } : e, sight);
+  }) : [];
   if (!gm) for (const h of houses) for (const r of h.roofs) if (r.image) warmRoof(r.image.url);   // โหลดรูปหลังคารอไว้
   if (roofView) for (const h of roofed) {
-    // บ้านที่ยังไม่วาดกำแพง ไม่เจาะหลังคา ไม่งั้นจะเห็นข้างในหมด
-    const walled = outline.some(s => h.has(along(s[0], s[1], 0.5), dpi * 0.5));
-        for (const r of h.roofs) {
+        for (const r of roofsOn(h)) {
       const memo = roofMemo.get(r.id);
       let cut;
       if (live && memo && Date.now() - memo.at < (walk?.pos ? 500 : 120)) {
@@ -563,7 +570,7 @@ async function render() {
         // รอบสุดท้ายต้องตามให้ทัน แม้เมาส์หยุดนิ่งแล้ว
         roofTimer ??= setTimeout(() => { roofTimer = null; lastSig = ""; update(); }, 130);
       } else {
-        cut = await cutRoof(r, walled ? areas() : [], dpi, live ? Math.min(256, cutSize) : cutSize).catch(e => { console.warn("เจาะหลังคาไม่ได้", e); return null; });
+        cut = await cutRoof(r, areas(), dpi, live ? Math.min(256, cutSize) : cutSize).catch(e => { console.warn("เจาะหลังคาไม่ได้", e); return null; });
         roofMemo.set(r.id, { at: Date.now(), cut });
       }
       out.push(copy(cut ? `roofcut-${roofLayer}-${r.id}-${cut.key}` : `roof-${roofLayer}-${r.id}`, r,
