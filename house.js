@@ -106,6 +106,17 @@ export async function findHouses(OBR, items) {
   for (const n of (await images(i => meta(i).floor !== undefined)).sort((a, b) => b.area - a.area)) place(n);
   for (const n of await images(i => meta(i).roof)) place(n);
 
+  // รวมหลังที่ DM จับกลุ่มไว้ (.group) แม้รูปไม่ซ้อนกัน
+  const groups = new Map();
+  for (const h of [...houses]) {
+    const g = h.parts.map(p => meta(p.item).group).find(Boolean);
+    if (!g) continue;
+    const into = groups.get(g);
+    if (!into) { groups.set(g, h); continue; }
+    h.parts.forEach(p => add(into, p));
+    houses.splice(houses.indexOf(h), 1);
+  }
+
   // หลังคา = ชั้นที่ DM เลือก (.roofLevel) ไม่เลือก = พื้นชั้นบนสุด + 1
   for (const h of houses) {
     const top = Math.max(1, ...h.parts.map(p => meta(p.item).floor ?? 1));

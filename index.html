@@ -37,7 +37,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.55", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.57", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -264,9 +264,17 @@ OBR.onReady(async () => {
       button("ตั้งเป็นหลังคา", async () => {
         const lv = roofAt.value.trim() ? Number(roofAt.value) : null;
         if (lv !== null && !(Number.isInteger(lv) && lv >= 2)) throw new Error("ใส่ 2, 3, ... หรือเว้นว่าง");
-        await edit(await selected(), i => { i.metadata[NS] = { roof: true, ...(lv && { roofLevel: lv }) }; i.visible = false; i.locked = true; });
+        await edit(await selected(), i => { const group = i.metadata[NS]?.group; i.metadata[NS] = { roof: true, ...(lv && { roofLevel: lv }), ...(group && { group }) }; i.visible = false; i.locked = true; });
         notify(lv ? `ตั้งเป็นหลังคา${floorName(lv)}แล้ว` : "ตั้งเป็นหลังคาบนสุดแล้ว", "SUCCESS");
       }), " ",
+      button("รวมที่เลือกเป็นบ้านเดียว", async () => {
+        const ids = await selected(), group = crypto.randomUUID();
+        const parts = (await OBR.scene.items.getItems(ids)).filter(i => i.metadata[NS]?.roof || i.metadata[NS]?.floor !== undefined);
+        if (parts.length < 2) throw new Error("เลือกรูปหลังคา/รูปชั้นอย่างน้อย 2 รูป (กด Shift ค้างแล้วคลิกเพิ่ม)");
+        await edit(parts.map(i => i.id), i => { i.metadata[NS] = { ...i.metadata[NS], group }; });
+        notify(`รวม ${parts.length} รูปเป็นบ้านเดียวแล้ว`, "SUCCESS");
+      }), " ",
+      button("แยกออกจากกลุ่ม", async () => edit(await selected(), i => { if (i.metadata[NS]) delete i.metadata[NS].group; })), " ",
       button("ล้างค่า", async () => edit(await selected(), i => { delete i.metadata[NS]; i.visible = true; i.locked = false; })),
       $("div", { className: "chip", style: "margin-top:8px", textContent: "หลังคา = prop หรือแมพที่คุณอัปโหลดมาวางทับบ้าน (วางหลายชิ้นได้)" })));
     p.append(card("ส่งโทเคนที่เลือกไปชั้น", $("div", { className: "row" }, goal, button("ส่ง", async () => {
@@ -350,7 +358,7 @@ OBR.onReady(async () => {
       await remove(old);
       try { await add(data.lines); }
       catch (e) { await remove(data.lines); await add(old); throw e; }
-      const saved = new Map(data.images.map(m => [m.id, m.meta.roof ? { roof: true, ...(m.meta.roofLevel && { roofLevel: m.meta.roofLevel }) } : { floor: m.meta.floor }]));
+      const saved = new Map(data.images.map(m => [m.id, { ...(m.meta.roof ? { roof: true, ...(m.meta.roofLevel && { roofLevel: m.meta.roofLevel }) } : { floor: m.meta.floor }), ...(m.meta.group && { group: m.meta.group }) }]));
       const here = all.filter(i => saved.has(i.id)).map(i => i.id);
       if (here.length) await edit(here, i => { i.metadata[NS] = saved.get(i.id); i.visible = false; i.locked = true; });
       const lost = saved.size - here.length;

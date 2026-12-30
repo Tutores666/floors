@@ -30,6 +30,7 @@ export function sightArea(e, walls) {
 }
 
 const bitmaps = new Map(), cuts = new Map();
+const LIMIT = 180000;   // ความยาวสูงสุดของ data URL ต่อรูป
 const loadBitmap = url => {
   if (!bitmaps.has(url)) bitmaps.set(url, fetch(url, { mode: "cors" })
     .then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(b => createImageBitmap(b))
@@ -61,7 +62,10 @@ export async function cutRoof(item, quads, dpi, max) {
   if (cuts.has(key)) return cuts.get(key);
   const bmp = await loadBitmap(item.image.url);
   if (!bmp) return null;
-  const k = Math.min(1, max / Math.max(W, H)), w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
+  let size = Math.min(max, Math.max(W, H)), url, w, h;
+  for (;;) {
+  const k = Math.min(1, size / Math.max(W, H));
+  w = Math.max(1, Math.round(W * k)); h = Math.max(1, Math.round(H * k));
   const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext("2d");
   ctx.drawImage(bmp, 0, 0, w, h);
   ctx.globalCompositeOperation = "destination-out";
@@ -75,7 +79,10 @@ export async function cutRoof(item, quads, dpi, max) {
     ctx.closePath();
   }
   ctx.fill();
-  const url = await dataUrl(await canvas.convertToBlob({ type: "image/webp", quality: 0.75 }));
+  url = await dataUrl(await canvas.convertToBlob({ type: "image/webp", quality: 0.75 }));
+    if (url.length <= LIMIT || size <= 128) break;
+    size = Math.round(size * 0.7);   // ข้อความยาวเกิน = ย่อรูปแล้ววาดใหม่
+  }
   const cut = { key, image: { url, mime: url.slice(5, url.indexOf(";")), width: w, height: h },
     grid: { dpi: item.grid.dpi * w / W, offset: { x: item.grid.offset.x * w / W, y: item.grid.offset.y * h / H } } };
   cuts.set(key, cut);

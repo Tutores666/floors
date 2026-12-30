@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof } from "./roof.js";
 
-const VERSION = "3.55";
+const VERSION = "3.57";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -21,6 +21,7 @@ let still = null, ftMemo = null, cost = 0;   // ของคงที่ระ�
 const DRAG = NS + "/drag", LOCKED = NS + "/locked";
 const share = d => OBR.broadcast.sendMessage(DRAG, d).catch(console.warn);
 const walked = new Set(); // ย้ายด้วยโหมดเดิน (ตรวจกำแพงระหว่างลากแล้ว)
+let roofError = "";
 let cutSize = 768;        // ขนาดรูปหลังคาที่เจาะ ถ้า Owlbear ไม่รับจะลดลง, 0 = ใช้หลังคาเต็ม
 const floorSeen = new Map();   // ชั้นล่าสุดของแต่ละโทเคน
 const seen = new Map();   // ตำแหน่งล่าสุดของโทเคน ใช้จับ "เดินเข้า" หลุม และกันเดินทะลุตอนหลังคาปิด
@@ -646,11 +647,16 @@ async function render() {
 
   const have = new Set(local.map(i => meta(i).key)), want = new Set(out.map(i => meta(i).key));
   const add = out.filter(i => !have.has(meta(i).key)), drop = local.filter(i => !want.has(meta(i).key)).map(i => i.id);
-  if (add.length) try { await OBR.scene.local.addItems(add); }
+  const isCut = i => meta(i).key.startsWith("roofcut-");
+  const plain = add.filter(i => !isCut(i));
+  if (plain.length) await OBR.scene.local.addItems(plain);
+  // ส่งรูปหลังคาทีละรูป รวมหลายรูปในคำสั่งเดียวอาจใหญ่เกินที่ Owlbear รับ
+  for (const item of add.filter(isCut)) try { await OBR.scene.local.addItems([item]); }
   catch (e) {
-    if (!cutSize || !add.some(i => meta(i).key.startsWith("roofcut-"))) throw e;
-    drawn = null; console.error(e); cutSize = cutSize > 384 ? 384 : 0; lastSig = ""; again = true;
-    if (!cutSize) OBR.notification.show("เจาะหลังคาไม่ได้ จะแสดงหลังคาเต็มแทน", "WARNING");
+    drawn = null; console.error(e); lastSig = ""; again = true;
+    roofError = `${e?.error?.message || e?.message || JSON.stringify(e)} (รูป ${cutSize}px ยาว ${item.image.url.length})`;
+    cutSize = cutSize > 512 ? 512 : cutSize > 256 ? 256 : 0;
+    if (!cutSize) OBR.notification.show("เจาะหลังคาไม่ได้: " + roofError.slice(0, 160), "WARNING");
     return;
   }
   // ย้ายแสง/สำเนาก่อน ไม่ให้ต้องรอรูปหลังคา
@@ -670,7 +676,7 @@ async function render() {
   lastSig = sig;
   const lampOff = Math.max(0, ...local.filter(i => meta(i).lamp && i.position).map(i => { const t = tokens.find(x => x.id === meta(i).lamp);
     return t ? Math.hypot(t.position.x - i.position.x, t.position.y - i.position.y) / dpi : 0; }));
-  const info = { role, lampOff: +lampOff.toFixed(2), gm, preview: !!preview, viewLevel, mine: mine.length,
+  const info = { role, roofError, lampOff: +lampOff.toFixed(2), gm, preview: !!preview, viewLevel, mine: mine.length,
     houses: houses.length, floors: houses.reduce((n, h) => n + h.levels.length - 1, 0), walls: out.filter(i => i.type === "WALL").length, lights: out.filter(i => i.type === "LIGHT").length, smoke, block, roofView,
     doors: allDoors, doorIcons: icons, roofImages: houses.reduce((n, h) => n + h.roofs.length, 0), roofedHouses: roofed.length, cutSize,
     tokenAt: mine[0] ? [Math.round(mine[0].position.x), Math.round(mine[0].position.y)] : null,
@@ -1041,6 +1047,17 @@ async function createWalkTool() {
     const odd = Math.round(d.cells) % 2 === 1;
     return OBR.scene.grid.snapPosition(p, undefined, !odd, odd);
   };
+  // ส่งตำแหน่งให้ Owlbear ไม่เกินราว 30 ครั้ง/วินาที ข้อความไม่กองจนหน่วง จุดล่าสุดถูกส่งเสมอ
+  const send = d => {
+    if (d.timer) return;
+    d.timer = setTimeout(() => {
+      d.timer = null;
+      if (d.dead || d.sprung || !d.pos) return;
+      d.sent = Date.now();
+      d.update(place(d, d.pos));
+      carry(new Map(d.group.map(m => [m.id, shift(d, m, d.pos)])));
+    }, Math.max(0, 33 - (Date.now() - (d.sent || 0))));
+  };
   const step = async (d, p) => {
     const raw = { x: d.start.x + p.x - d.from.x, y: d.start.y + p.y - d.from.y };
     const next = raw;   // ตามเมาส์ทันที ไม่รอถาม Owlbear ทุกจังหวะ
@@ -1056,8 +1073,7 @@ async function createWalkTool() {
       d.since = Date.now();
     }
     d.pos = to;
-    d.update(place(d, to));
-    carry(new Map(d.group.map(m => [m.id, shift(d, m, to)])));
+    send(d);
     if (Date.now() - sentAt > 80) { sentAt = Date.now(); share({ moves: d.group.map(m => ({ id: m.id, pos: shift(d, m, to) })) }); }
     const cell = `${Math.round(to.x * 2 / d.dpi)},${Math.round(to.y * 2 / d.dpi)}`;
     if (cell !== d.cell) { d.cell = cell; update(); }
@@ -1093,8 +1109,9 @@ async function createWalkTool() {
       const d = walk;
       if (!d) return;
       await d.ready;
-      if (!d.update) { walk = null; return; }
+      if (!d.update) { if (walk === d) walk = null; return; }
       if (await move(d, e.pointerPosition)) return;
+      clearTimeout(d.timer);
       try {
         const near = await snapped(d, d.pos), end = free(d, d.pos, near) ? near : d.pos;   // ดูดเข้ากริดตอนปล่อย
         d.pos = end;
@@ -1104,9 +1121,9 @@ async function createWalkTool() {
         // บันทึกตำแหน่งก่อนจบการลาก โทเคนจะได้ไม่เด้งกลับที่เดิมชั่วขณะ
         try { await OBR.scene.items.updateItems(d.group.map(m => m.id), place(d, end)); }
         finally { d.stop(); }
-      } finally { await release(); walk = null; watchGrips(true); share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); settleSoon(); }
+      } finally { await release(); if (walk === d) walk = null; watchGrips(true); share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); settleSoon(); }
     },
-    onToolDragCancel: async () => { const d = walk; await d?.ready; if (d?.sprung) return; if (d) d.dead = true; d?.stop?.(); await release(); walk = null; watchGrips(true); if (d?.group) share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); settleSoon(); },
+    onToolDragCancel: async () => { const d = walk; await d?.ready; if (d?.sprung) return; if (d) { d.dead = true; clearTimeout(d.timer); } d?.stop?.(); await release(); if (walk === d) walk = null; watchGrips(true); if (d?.group) share({ end: d.group.map(m => m.id) }); lastSig = ""; update(); settleSoon(); },
     onToolClick: (_, e) => {
       const p = e.pointerPosition, hit = hits.find(h => Math.hypot(p.x - h.x, p.y - h.y) <= h.r);
       if (!hit && e.target?.metadata?.[NS]?.grip) return true;   // คลิกตัวจับ = เลือกตามปกติ
