@@ -33,12 +33,17 @@ pre{white-space:pre-wrap;font-size:11px;background:#10131d;border-radius:8px;pad
 details summary{cursor:pointer;color:var(--mute);margin:6px 0}
 body.hud{background:transparent;overflow:hidden}
 .hudbar{display:inline-block;padding:7px 14px;border-radius:999px;background:#1b1e2bf0;border:1px solid var(--line);font-size:12px;white-space:nowrap}
+.card h6{cursor:pointer;user-select:none}
+.card h6::after{content:"▾";float:right}
+.card.shut h6{margin:0}
+.card.shut h6::after{content:"▸"}
+.card.shut>:not(h6){display:none!important}
 </style>
 <div id="app">กำลังโหลด…</div>
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.62", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.67", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -70,7 +75,11 @@ const switchRow = (label, get, set, hint = "") => {
   refresh();
   return $("div", { className: "row" }, $("span", {}, label, hint ? $("div", { className: "chip", textContent: hint }) : null), b);
 };
-const card = (title, ...kids) => $("div", { className: "card" }, title ? $("h6", { textContent: title }) : null, ...kids);
+const folded = k => { try { return localStorage.getItem("hf-fold-" + k) === "1"; } catch { return false; } };
+const foldHead = title => $("h6", { textContent: title, title: "แตะเพื่อพับ/กาง", onclick: e => {
+  const shut = e.target.parentElement.classList.toggle("shut");
+  try { localStorage.setItem("hf-fold-" + title, shut ? "1" : "0"); } catch {} } });
+const card = (title, ...kids) => $("div", { className: "card" + (title && folded(title) ? " shut" : "") }, title ? foldHead(title) : null, ...kids);
 const sceneMeta = async () => (await OBR.scene.getMetadata())[NS] || {};
 const setScene = async patch => OBR.scene.setMetadata({ [NS]: { ...(await sceneMeta()), ...patch } });
 const playerMeta = async () => (await OBR.player.getMetadata())[NS] || {};
@@ -113,6 +122,9 @@ OBR.onReady(async () => {
     const b = button(label, () => show(id)); b.dataset.id = id; tabsEl.append(b);
   }
   app.append(head, tabsEl, ...Object.values(panes));
+panes.floor.append(card("บรรยากาศ", switchRow("แสงคบไฟอุ่นและไหว", async () => (await OBR.player.getMetadata())[NS + "/torch"] !== false, v => OBR.player.setMetadata({ [NS + "/torch"]: v })), switchRow("เงาจางตอนเข้า/ออกบ้าน", async () => (await OBR.player.getMetadata())[NS + "/fade"] !== false, v => OBR.player.setMetadata({ [NS + "/fade"]: v }))));
+tabsEl.addEventListener("click", e => { const id = e.target.dataset.id; if (id) try { localStorage.setItem("hf-tab", id); } catch {} });
+setTimeout(() => { try { const id = localStorage.getItem("hf-tab"); tabsEl.querySelector(`[data-id="${id}"]`)?.click(); } catch {} });
 
   // ── รายการโทเคน: เลือก/ขึ้น/ลง โดยไม่ต้องคลิกที่แมพ (ใช้ได้แม้โทเคนอยู่ชั้นอื่นจนคลิกยาก) ──
   const tokenList = async (pane, onlyMine) => {

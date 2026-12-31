@@ -71,6 +71,8 @@ function solidAt(item, mask, dpi, p) {
 // p อยู่บนชิ้นนี้ไหม (เผื่อขอบ tol)
 function covers(n, p, tol = 0) {
   if (n.areas) return n.areas.some(a => nearPoly(p, a, tol));
+  // จุดอยู่นอกกรอบรูปชัดๆ ไม่ต้องวัดระยะทุกด้าน
+  if (p.x < n.b.x0 - tol || p.x > n.b.x1 + tol || p.y < n.b.y0 - tol || p.y > n.b.y1 + tol) return false;
   if (!nearPoly(p, n.pts, tol)) return false;
   if (!n.mask) return true;
   const near = tol ? [...Array(8)].map((_, i) => ({ x: p.x + Math.cos(i*Math.PI/4)*tol, y: p.y + Math.sin(i*Math.PI/4)*tol })) : [];

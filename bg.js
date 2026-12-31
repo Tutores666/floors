@@ -1,8 +1,9 @@
 import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLabel, Command } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
-import { sightArea, cutRoof, warmRoof, loadError } from "./roof.js";
+import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
+import { indoorChange } from "./fx.js";
 
-const VERSION = "3.62";
+const VERSION = "3.67";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -17,7 +18,7 @@ const TWEEN = 90;   // ms เลื่อนต่อระหว่างตำ
 let tweening = false;
 const eased = r => { const k = Math.min(1, (performance.now() - r.at) / TWEEN);
   return { x: r.from.x + (r.pos.x - r.from.x) * k, y: r.from.y + (r.pos.y - r.from.y) * k }; };
-let still = null, ftMemo = null, cost = 0;   // ของคงที่ระหว่างลาก / สเกลกริด / เวลาที่ render รอบก่อนใช้
+let still = null, houseMemo = null, ftMemo = null, cost = 0;   // ของคงที่ระหว่างลาก / สเกลกริด / เวลาที่ render รอบก่อนใช้
 const DRAG = NS + "/drag", LOCKED = NS + "/locked";
 const share = d => OBR.broadcast.sendMessage(DRAG, d).catch(console.warn);
 const walked = new Set(); // ย้ายด้วยโหมดเดิน (ตรวจกำแพงระหว่างลากแล้ว)
@@ -257,6 +258,7 @@ function release() {
 }
 
 // ───────── วาดผลบนเครื่องของแต่ละคน ─────────
+let editing = false;   // DM ถือเครื่องมือวาดบ้านอยู่: ต้องเห็นเส้นกำแพง
 async function render() {
   if (!(await OBR.scene.isReady())) return;
   // ระหว่างลาก ข้อมูลฉากไม่เปลี่ยน ใช้ชุดเดิมได้ ไม่ต้องถาม Owlbear ใหม่ทุกเฟรม
@@ -282,10 +284,16 @@ async function render() {
   if (live) items = items.map(i => moves.has(i.id) ? { ...i, position: moves.get(i.id) } : i);
   const team = party.filter(p => p.role === "PLAYER").map(p => p.id);
   const picked = selection || [];
-  const sig = JSON.stringify([team, me, level, role, dpi, sm[NS], pm[NS], items.map(i => [i.id, i.lastModified, i.position.x, i.position.y]), [...moves], picked]);
+  const sig = JSON.stringify([editing, team, me, level, role, dpi, sm[NS], pm[NS], items.map(i => [i.id, i.lastModified, i.position.x, i.position.y]), [...moves], picked]);
   if (sig === lastSig) return;
   // บ้าน/กำแพงไม่ขยับระหว่างลากโทเคน คำนวณครั้งเดียวต่อข้อมูลฉากหนึ่งชุด
-  if (still?.src !== raw) still = { src: raw, houses: await findHouses(OBR, items), inB: new Map(), sight: new Map(), walls: new Map() };
+  if (still?.src !== raw) {
+    // หาตัวบ้านใหม่เฉพาะเมื่อกำแพง/รูปชั้น/หลังคาเปลี่ยน ขยับโทเคนอย่างเดียวใช้ของเดิม
+    const hkey = dpi + JSON.stringify(items.filter(i => meta(i).wall || meta(i).roof || meta(i).floor !== undefined).map(i => [i.id, i.lastModified, i.position.x, i.position.y]));
+    const houses = houseMemo?.key === hkey ? houseMemo.houses : await findHouses(OBR, items);
+    houseMemo = { key: hkey, houses };
+    still = { src: raw, houses, inB: new Map(), sight: new Map(), walls: new Map() };
+  }
   const S = still, houses = S.houses;
   const tokens = items.filter(i => i.layer === "CHARACTER" && i.type === "IMAGE");
   const mine = tokens.filter(t => preview ? t.id === preview : (meta(t).owner || t.createdUserId) === me);
@@ -400,16 +408,29 @@ async function render() {
   const roofLv = (h, r) => h.parts.find(n => n.item.id === r.id).lv;
   // จอ DM: หลังคาของชั้นที่กำลังดู (โทเคนบนหลังคาจะได้เห็นว่ายืนอยู่บนอะไร)
   const dmRoofs = h => { for (const r of h.roofs) if (roofLv(h, r) === level) out.push(copy(`dmroof-${r.id}`, r, { layer: "ATTACHMENT", zIndex: roofZ(r), disableAutoZIndex: true, visible: true })); };
+  const boxOf = h => { const x = h.parts.flatMap(n => [n.b.x0, n.b.x1]), y = h.parts.flatMap(n => [n.b.y0, n.b.y1]);
+    return { x0: Math.min(...x), y0: Math.min(...y), x1: Math.max(...x), y1: Math.max(...y) }; };
+  const maps = items.filter(i => i.layer === "MAP" && i.image && i.grid && meta(i).floor === undefined && !meta(i).roof && meta(i).fl === undefined && !meta(i).z0 && i.visible !== false);
+  const ground = async h => {   // รูปชั้น 1 ที่ตัดจากแมพหลัก
+    const c = await cropMap(maps, boxOf(h), dpi);
+    return c && { src: { ...maps[0], image: c.image, grid: c.grid, position: c.position, scale: { x: 1, y: 1 }, rotation: 0 }, key: c.key };
+  };
   if (role === "GM" && !preview && pm[NS]?.focus !== false) {
-    const shown = houses.filter(h => h.levels.length > 1 && (h.floors(level).length || h.roofs.some(r => roofLv(h, r) === level)));
+    const bases = new Map();
+    if (level === 1 && !editing) for (const h of houses) if (h.levels.length > 1 && !h.floors(1).length && h.parts.some(n => meta(n.item).floor !== undefined)) {
+      const g = await ground(h); if (g) bases.set(h, g);
+    }
+    const shown = houses.filter(h => h.levels.length > 1 && (bases.has(h) || h.floors(level).length || h.roofs.some(r => roofLv(h, r) === level)));
     const within = i => shown.some(h => h.has(i.position));
     for (const h of shown) {
       // แผ่นมืดรองใต้ชั้นที่เลือก คลุมกรอบรวมของทุกชั้น
       const x = h.parts.flatMap(n => [n.b.x0, n.b.x1]), y = h.parts.flatMap(n => [n.b.y0, n.b.y1]);
       const c = [[Math.min(...x), Math.min(...y)], [Math.max(...x), Math.min(...y)], [Math.max(...x), Math.max(...y)], [Math.min(...x), Math.max(...y)]].map(([x, y]) => ({ x, y }));
-      out.push(buildPath().commands(trace(c)).fillColor("#000000").fillOpacity(0.8).strokeOpacity(0).strokeWidth(0).layer("ATTACHMENT").zIndex(1).disableAutoZIndex(true).locked(true).disableHit(true)
-        .metadata({ [NS]: { ours: true, key: "back" + JSON.stringify(c) } }).build());
+      out.push(buildPath().commands(trace(c)).fillColor("#000000").fillOpacity(editing ? 0.8 : 1).strokeOpacity(0).strokeWidth(0).layer("ATTACHMENT").zIndex(1).disableAutoZIndex(true).locked(true).disableHit(true)
+        .metadata({ [NS]: { ours: true, key: "back" + editing + JSON.stringify(c) } }).build());
       for (const f of h.floors(level)) out.push(copy(`dm-${f.id}`, f, { layer: "ATTACHMENT", zIndex: 2, disableAutoZIndex: true, visible: true }));
+      const g = bases.get(h);
+      if (g) out.push(copy(`dm-${g.key}`, g.src, { layer: "ATTACHMENT", zIndex: 2, disableAutoZIndex: true, visible: true, attachedTo: undefined }));
       dmRoofs(h);
     }
     for (const p of items.filter(isProp)) if ((meta(p).fl ?? 1) === level && within(p)) propCopy(p);
@@ -457,6 +478,7 @@ async function render() {
   if (spread) {
     const xs = spread.parts.flatMap(n => [n.b.x0, n.b.x1]), ys = spread.parts.flatMap(n => [n.b.y0, n.b.y1]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const g = spread.floors(1).length ? null : await ground(spread);
     [...spread.levels].reverse().forEach((lv, k) => {
       const dx = (k + 1) * (x1 - x0 + dpi), at = p => ({ x: p.x + dx, y: p.y });
       const put = (key, src, extra) => out.push(copy(`sp-${key}-${lv}-${Math.round(src.position.x + dx)},${Math.round(src.position.y)}-${src.lastModified}`, src,
@@ -465,12 +487,13 @@ async function render() {
       out.push(buildPath().commands(trace(c)).fillColor("#14151c").fillOpacity(0.92).strokeColor("#eef0fa").strokeOpacity(0.6).strokeWidth(4)
         .layer("ATTACHMENT").zIndex(500).disableAutoZIndex(true).locked(true).disableHit(true)
         .metadata({ [NS]: { ours: true, key: "spback" + JSON.stringify(c) } }).build());
+      if (lv === 1 && g) put(g.key, g.src, { layer: "ATTACHMENT", zIndex: 501 });
       for (const f of spread.floors(lv)) put(f.id, f, { layer: "ATTACHMENT", zIndex: 501 });
       for (const r of spread.roofs) if (roofLv(spread, r) === lv) put(r.id, r, { layer: "ATTACHMENT", zIndex: 501 });
       for (const p of items.filter(isProp)) if ((meta(p).fl ?? 1) === lv && meta(p).fv !== false && spread.has(p.position)) put(p.id, p, { layer: "ATTACHMENT", zIndex: 502 });
       const here = tokens.filter(t => (meta(t).up?.level ?? 1) === lv && (meta(t).up ? houseOfToken(houses, t) === spread : spread.has(t.position)));
       for (const t of here) { const u = meta(t).up; put(t.id, t, { layer: "NOTE", ...(u && { image: u.image, text: u.text, grid: u.grid || t.grid }) }); }
-      const title = `${levelName(lv)} • ${here.length} ตัว`;
+      const title = `${levelName(lv)} • ${here.length} ตัว${lv === 1 && !g && !spread.floors(1).length ? " • ไม่พบรูปแมพ" : ""}`;
       out.push(buildLabel().plainText(title).position({ x: (x0 + x1) / 2 + dx, y: y0 }).layer("TEXT").locked(true).disableHit(true)
         .metadata({ [NS]: { ours: true, key: `sptitle-${title}-${dx}-${y0}` } }).build());
     });
@@ -539,6 +562,7 @@ async function render() {
   const roofsOn = h => standing(h) || !lifted(h) ? h.roofs
     : mine.some(t => !meta(t).up && indoors(h, t.position)) ? []
     : h.roofs.filter(r => h.parts.find(n => n.item.id === r.id).lv <= up.level);
+  indoorChange(gm ? [] : houses.filter(h => mine.some(t => !meta(t).up && indoors(h, t.position))).map(h => ({ id: houseId(h), box: boxOf(h) })));
   const roofed = gm ? [] : houses.filter(h => roofsOn(h).length);
   const roofView = roofed.length > 0;
   const behind = !!sm[NS]?.behindBlock, roofLayer = behind ? "CONTROL" : "ATTACHMENT", topLayer = behind ? "CONTROL" : "NOTE";
@@ -1463,7 +1487,7 @@ OBR.onReady(() => {
   OBR.scene.onMetadataChange(changed);
   OBR.party.onChange(changed);
   OBR.scene.grid.onChange(() => { ftMemo = null; changed(); });
-  OBR.scene.onReadyChange(() => { frame = drawn = shownButtons = still = ftMemo = null; changes++; lastSig = ""; primed = false; spots.clear(); update(); });
+  OBR.scene.onReadyChange(() => { frame = drawn = shownButtons = still = houseMemo = ftMemo = null; changes++; lastSig = ""; primed = false; spots.clear(); update(); });
   OBR.player.onChange(p => {
     frame = null; changes++;
     if (liveMode !== null) setLive(p.metadata[REALTIME] === true);
@@ -1476,7 +1500,7 @@ OBR.onReady(() => {
     const key = JSON.stringify([p.role, p.metadata[NS], lv]);
     if (key !== lastPlayer) { lastPlayer = key; update(); }
   });
-  OBR.tool.onToolChange(t => { hud().catch(console.error); if (t !== lastTool) { lastTool = t; useLiveMove(t).catch(console.error); } });
+  OBR.tool.onToolChange(t => { if (editing !== (t === TOOL)) { editing = t === TOOL; update(); } hud().catch(console.error); if (t !== lastTool) { lastTool = t; useLiveMove(t).catch(console.error); } });
   OBR.player.getMetadata().then(m => { snapOn = m[NS + "/snap"] !== false; wallTop = Number(m[NS + "/wallTop"]) || 0; });
   OBR.player.setMetadata({ [NS + "/level"]: 1 });
   OBR.player.getRole().then(async r => {
@@ -1488,6 +1512,7 @@ OBR.onReady(() => {
   createMenu().catch(console.error);
   OBR.player.getRole().then(r => r === "GM" && createLineMenus()).catch(console.error);
   createLockMenu().catch(console.error);
+  OBR.tool.getActiveTool().then(t => { editing = t === TOOL; update(); }).catch(console.error);
   OBR.player.getMetadata().then(m => setLive(m[REALTIME] === true)).catch(console.error);
   createTools().catch(e => OBR.notification.show("House Floors: " + e.message, "ERROR"));
 });
