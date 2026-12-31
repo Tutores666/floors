@@ -3,7 +3,7 @@ import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setF
 import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
 import { indoorChange, moveGlows } from "./fx.js";
 
-const VERSION = "3.70";
+const VERSION = "3.71";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -23,8 +23,8 @@ const DRAG = NS + "/drag", LOCKED = NS + "/locked";
 const share = d => OBR.broadcast.sendMessage(DRAG, d).catch(console.warn);
 const walked = new Set(); // ย้ายด้วยโหมดเดิน (ตรวจกำแพงระหว่างลากแล้ว)
 let roofError = "";
-let baseSize = 768;       // ขนาดรูปชั้น 1 ที่ตัดจากแมพ ถ้า Owlbear ไม่รับจะลดลง
-let cutSize = 768;        // ขนาดรูปหลังคาที่เจาะ ถ้า Owlbear ไม่รับจะลดลง, 0 = ใช้หลังคาเต็ม
+let baseSize = 0;         // ปิด: รูปที่ส่วนเสริมตัดเอง (data URL) ขึ้น Image Unavailable ใน Owlbear
+let cutSize = 0;          // ปิดการเจาะหลังคา ใช้รูปหลังคาเต็มจาก Owlbear (เหตุผลเดียวกัน)
 const floorSeen = new Map();   // ชั้นล่าสุดของแต่ละโทเคน
 const seen = new Map();   // ตำแหน่งล่าสุดของโทเคน ใช้จับ "เดินเข้า" หลุม และกันเดินทะลุตอนหลังคาปิด
 let inClosed = () => false;   // จุดนี้อยู่ในบ้านที่หลังคาปิดอยู่ไหม
@@ -495,7 +495,7 @@ async function render() {
       for (const p of items.filter(isProp)) if ((meta(p).fl ?? 1) === lv && meta(p).fv !== false && spread.has(p.position)) put(p.id, p, { layer: "ATTACHMENT", zIndex: 502 });
       const here = tokens.filter(t => (meta(t).up?.level ?? 1) === lv && (meta(t).up ? houseOfToken(houses, t) === spread : spread.has(t.position)));
       for (const t of here) { const u = meta(t).up; put(t.id, t, { layer: "NOTE", ...(u && { image: u.image, text: u.text, grid: u.grid || t.grid }) }); }
-      const title = `${levelName(lv)} • ${here.length} ตัว${lv === 1 && !g && !spread.floors(1).length ? " • ไม่พบรูปแมพ" : ""}`;
+      const title = `${levelName(lv)} • ${here.length} ตัว${lv === 1 && !g && !spread.floors(1).length ? " • ดูบนแมพจริง" : ""}`;
       out.push(buildLabel().plainText(title).position({ x: (x0 + x1) / 2 + dx, y: y0 }).layer("TEXT").locked(true).disableHit(true)
         .metadata({ [NS]: { ours: true, key: `sptitle-${title}-${dx}-${y0}` } }).build());
     });

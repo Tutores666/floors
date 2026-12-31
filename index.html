@@ -43,7 +43,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.70", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.71", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -214,7 +214,6 @@ setTimeout(() => { try { const id = localStorage.getItem("hf-tab"); tabsEl.query
     panes.floor.append(card("มุมมองชั้นของ DM",
       $("div", { className: "row" }, $("span", { textContent: "ชั้นที่ดู" }), view.el),
       switchRow("โฟกัสชั้นที่ดูอยู่", async () => (await playerMeta()).focus !== false, v => setPlayer({ focus: v })),
-      switchRow("หลังคาหายตามหมอก", async () => (await sceneMeta()).roofRing !== false, v => setScene({ roofRing: v }), "ปิด = หายแค่ส่วนก่อนถึงกำแพงบ้าน"),
       switchRow("แสดงรูปชั้น/หลังคาต้นฉบับ (ไว้แก้)", async () => !!(await sceneMeta()).showSources, v => setScene({ showSources: v }), "ปิด = ซุกไว้ใต้แมพ ไม่เห็นจางๆ • เปิดก่อนเลือกรูปเพื่อแก้หรือล้างค่า"),
       $("div", { className: "row" }, $("span", { textContent: "ทุกชั้น (บ้านที่อยู่กลางจอ)" }), button("กางทุกชั้น", spread), button("หุบ", () => setPlayer({ spread: null })))));
   });
@@ -270,7 +269,7 @@ setTimeout(() => { try { const id = localStorage.getItem("hf-tab"); tabsEl.query
         const lv = Number(num.value);
         if (!Number.isInteger(lv) || lv === 0 || lv === 1) throw new Error("ใส่ 2, 3, ... หรือ -1, -2, ... (ชั้น 1 คือแมพเมือง)");
         const ids = await selected();
-        await edit(ids, i => { i.metadata[NS] = { floor: lv }; i.visible = false; i.locked = true; });
+        await edit(ids, i => { const group = i.metadata[NS]?.group; i.metadata[NS] = { floor: lv, ...(group && { group }) }; i.visible = false; i.locked = true; });
         const houses = await findHouses(OBR, await OBR.scene.items.getItems()), target = houseById(houses, ids[0]);
         notify(`ตั้งเป็น${floorName(lv)}แล้ว บ้านหลังนี้มีชั้น: ${target.levels.map(floorName).join(", ")}`, "SUCCESS");
       }), " ",
@@ -327,7 +326,7 @@ setTimeout(() => { try { const id = localStorage.getItem("hf-tab"); tabsEl.query
       choice("อยู่นอกบ้าน (ทุกคน)", "behindBlock", [[false, "เห็นหลังบ้าน"], [true, "บ้านบัง"]]),
       choice("รูปทรงระยะมอง", "shape", [["circle", "วงกลม"], ["square", "ช่อง D&D"]]),
       switchRow("ผู้เล่นแชร์สายตากัน", async () => !!(await sceneMeta()).shared, v => setScene({ shared: v }), "ปิด = ต่างคนต่างเห็น • เปิด = เห็นรวมกันทั้งทีม (เฉพาะชั้นเดียวกัน)")));
-    p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "อยู่นอกบ้าน หลังคาจะเปิดเฉพาะส่วนที่มองลอดประตูที่เปิด/หน้าต่างเข้าไปเห็น เมื่อเข้าไปในบ้านหลังคาจะหาย • บ้านที่วาดกำแพงแล้ว ต้องวาดให้ล้อมครบ (ประตู/หน้าต่าง/ช่องเปิดนับด้วย) • บ้านที่ยังไม่วาดกำแพง เดินเข้าใต้หลังคา = หลังคาหาย" })));
+    p.append(card("หลังคา", $("div", { className: "chip", style: "white-space:normal", textContent: "อยู่นอกบ้านเห็นหลังคาเต็ม เข้าไปในบ้านแล้วหลังคาหลังนั้นจะหายไป" })));
     p.append(card("การเดิน", switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "สำหรับผู้เล่น"),
       switchRow("กัน GM ด้วย", async () => !!(await sceneMeta()).blockGM, v => setScene({ blockGM: v }), "เปิดไว้ตอนทดสอบกำแพง/หน้าต่าง")));
   });
