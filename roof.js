@@ -137,19 +137,19 @@ export async function cutRoof(item, quads, dpi, max) {
 }
 
 // ชั้น 1 ไม่มีรูปชั้นของตัวเอง: ตัดแมพหลักเฉพาะกรอบบ้านมาเป็นรูปชั้น 1 (null = ไม่มีแมพใต้บ้าน/โหลดไม่ได้)
-export async function cropMap(maps, box, dpi) {
+export async function cropMap(maps, box, dpi, max = 768) {
   const corners = [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]].map(([x, y]) => ({ x, y }));
   const under = maps.filter(i => {
     const p = corners.map(c => toPixel(i, dpi, c)), xs = p.map(v => v.x), ys = p.map(v => v.y);
     return Math.max(...xs) > 0 && Math.min(...xs) < i.image.width && Math.max(...ys) > 0 && Math.min(...ys) < i.image.height;
   }).sort((a, b) => a.zIndex - b.zIndex);
   if (!under.length) return null;
-  const key = "base" + hash(JSON.stringify([box, under.map(i => [i.image.url, i.position, i.scale, i.rotation, i.grid])]));
+  const key = "base" + hash(JSON.stringify([max, box, under.map(i => [i.image.url, i.position, i.scale, i.rotation, i.grid])]));
   if (cuts.has(key)) return cuts.get(key);
   const bmps = await Promise.all(under.map(i => loadBitmap(i.image.url)));
   if (bmps.some(b => !b)) return null;
   const bw = box.x1 - box.x0, bh = box.y1 - box.y0;
-  let size = 1024, url, w, h;
+  let size = max, url, w, h;
   for (;;) {
     const k = size / Math.max(bw, bh);
     w = Math.max(1, Math.round(bw * k)); h = Math.max(1, Math.round(bh * k));

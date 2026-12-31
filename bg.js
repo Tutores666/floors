@@ -3,7 +3,7 @@ import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setF
 import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
 import { indoorChange } from "./fx.js";
 
-const VERSION = "3.68";
+const VERSION = "3.69";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -23,6 +23,7 @@ const DRAG = NS + "/drag", LOCKED = NS + "/locked";
 const share = d => OBR.broadcast.sendMessage(DRAG, d).catch(console.warn);
 const walked = new Set(); // ย้ายด้วยโหมดเดิน (ตรวจกำแพงระหว่างลากแล้ว)
 let roofError = "";
+let baseSize = 768;       // ขนาดรูปชั้น 1 ที่ตัดจากแมพ ถ้า Owlbear ไม่รับจะลดลง
 let cutSize = 768;        // ขนาดรูปหลังคาที่เจาะ ถ้า Owlbear ไม่รับจะลดลง, 0 = ใช้หลังคาเต็ม
 const floorSeen = new Map();   // ชั้นล่าสุดของแต่ละโทเคน
 const seen = new Map();   // ตำแหน่งล่าสุดของโทเคน ใช้จับ "เดินเข้า" หลุม และกันเดินทะลุตอนหลังคาปิด
@@ -412,7 +413,7 @@ async function render() {
     return { x0: Math.min(...x), y0: Math.min(...y), x1: Math.max(...x), y1: Math.max(...y) }; };
   const maps = items.filter(i => i.layer === "MAP" && i.image && i.grid && meta(i).floor === undefined && !meta(i).roof && meta(i).fl === undefined && !meta(i).z0 && i.visible !== false);
   const ground = async h => {   // รูปชั้น 1 ที่ตัดจากแมพหลัก
-    const c = await cropMap(maps, boxOf(h), dpi);
+    const c = baseSize ? await cropMap(maps, boxOf(h), dpi, baseSize) : null;
     return c && { src: { ...maps[0], image: c.image, grid: c.grid, position: c.position, scale: { x: 1, y: 1 }, rotation: 0 }, key: c.key };
   };
   if (role === "GM" && !preview && pm[NS]?.focus !== false) {
@@ -693,12 +694,20 @@ async function render() {
 
   const have = new Set(local.map(i => meta(i).key)), want = new Set(out.map(i => meta(i).key));
   const add = out.filter(i => !have.has(meta(i).key)), drop = local.filter(i => !want.has(meta(i).key)).map(i => i.id);
-  const isCut = i => meta(i).key.startsWith("roofcut-");
+  const isBase = i => /^(dm|sp)-base/.test(meta(i).key);
+  const isCut = i => meta(i).key.startsWith("roofcut-") || isBase(i);
   const plain = add.filter(i => !isCut(i));
   if (plain.length) await OBR.scene.local.addItems(plain);
   // ส่งรูปหลังคาทีละรูป รวมหลายรูปในคำสั่งเดียวอาจใหญ่เกินที่ Owlbear รับ
   for (const item of add.filter(isCut)) try { await OBR.scene.local.addItems([item]); }
   catch (e) {
+    if (isBase(item)) {   // ไม่หยุดกลางทาง: ต้องลบรูปของชั้นก่อนหน้าต่อให้จบ แล้วรอบหน้าค่อยลองรูปที่เล็กลง
+      console.warn("รูปชั้น 1 ใหญ่เกินไป", e);
+      drawn = null; lastSig = ""; again = true;
+      baseSize = baseSize > 512 ? 512 : baseSize > 256 ? 256 : 0;
+      if (!baseSize) OBR.notification.show("แสดงรูปชั้น 1 จากแมพไม่ได้", "WARNING");
+      continue;
+    }
     drawn = null; console.error(e); lastSig = ""; again = true;
     roofError = `${e?.error?.message || e?.message || JSON.stringify(e)} (รูป ${cutSize}px ยาว ${item.image.url.length})`;
     cutSize = cutSize > 512 ? 512 : cutSize > 256 ? 256 : 0;
