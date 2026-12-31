@@ -3,7 +3,7 @@ import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setF
 import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
 import { indoorChange } from "./fx.js";
 
-const VERSION = "3.67";
+const VERSION = "3.68";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม

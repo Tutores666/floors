@@ -43,7 +43,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.67", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.68", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -384,7 +384,16 @@ setTimeout(() => { try { const id = localStorage.getItem("hf-tab"); tabsEl.query
       setTimeout(() => { delete b.dataset.armed; b.textContent = "กู้คืน"; }, 4000);
     });
     const file = $("input", { type: "file", accept: ".json,application/json", onchange: async () => { if (file.files[0]) area.value = await file.files[0].text(); } });
-    p.append(card("สำรองและกู้คืน (ฉากเดิม)", button("สำรอง", backup), " ", confirm, area, file));
+    const report = $("textarea", { rows: 10, readOnly: true, style: "width:100%", placeholder: "กดปุ่มด้านบน แล้วคัดลอกข้อความในช่องนี้" });
+p.append(card("รายงานรูปบนแมพ (หาสาเหตุเงาซ้อน)", button("สร้างรายงาน", async () => {
+  const [items, sm, pm] = await Promise.all([OBR.scene.items.getItems(i => i.type === "IMAGE" && i.layer !== "CHARACTER"), OBR.scene.getMetadata(), OBR.player.getMetadata()]);
+  const rows = items.map(i => { const m = i.metadata[NS] || {};
+    return [i.name, i.layer, i.visible ? "เห็น" : "ซ่อน", m.floor !== undefined ? "ชั้น" + m.floor : m.roof ? "หลังคา" : m.fl !== undefined ? "ของชั้น" + m.fl : "ไม่ได้ตั้ง",
+      m.z0 ? "ซ่อนใต้แมพแล้ว" : "", `z=${Math.round(i.zIndex)}`, `@${Math.round(i.position.x)},${Math.round(i.position.y)}`].join(" | "); });
+  report.value = [`v${VERSION} ดูต้นฉบับ=${!!sm[NS]?.showSources} โฟกัส=${pm[NS]?.focus !== false}`, ...rows].join("\n");
+  report.select();
+}), report));
+p.append(card("สำรองและกู้คืน (ฉากเดิม)", button("สำรอง", backup), " ", confirm, area, file));
     p.append(card("ตรวจสุขภาพระบบ",
       button("ทดสอบทั้งระบบ", async () => {
         out.textContent = "กำลังทดสอบ…"; const lines = [];
