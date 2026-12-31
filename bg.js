@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof, loadError } from "./roof.js";
 
-const VERSION = "3.61";
+const VERSION = "3.62";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -1227,7 +1227,7 @@ async function createTools() {
           return;
         }
         if (isRect(kind)) { d.start = gs(raw); d.end = gs(p); return; }
-        const fixed = q => { const near = closest(q, dpi * 0.25); return cornerAt(q, walls, dpi * 0.2) || (near && onSeg(q, near)); };
+        const fixed = q => { const g = gs(q), near = closest(g, dpi * 0.25); return cornerAt(q, walls, dpi * 0.2) || (near && onSeg(g, near)); };
         d.start = fixed(raw) || gs(raw);
         d.end = fixed(p) || straighten(d.start, gs(p));
       } };
@@ -1337,8 +1337,11 @@ async function createTools() {
         const ref = shut ? pts[0] : pts[pts.length - 1];
         if (pts.length >= (shut ? 3 : 2) && Math.hypot(p.x - ref.x, p.y - ref.y) < dpi * 0.25) return finish();
         if (kind === "wall") { // ปลายกำแพงดูดเข้าหากำแพงเดิม
-          const n = await nearest(e.pointerPosition, i => onThisFloor(i) && ["house", "wall"].includes(meta(i).wall));
-          if (n && n.d < dpi * 0.25) p = onSeg(e.pointerPosition, n.seg);
+          const usable = i => onThisFloor(i) && ["house", "wall"].includes(meta(i).wall);
+          const corner = cornerAt(e.pointerPosition, (await marks()).filter(usable).flatMap(i => edges(points(i))), dpi * 0.2);
+          const n = await nearest(p, usable);
+          if (corner) p = corner;
+          else if (n && n.d < dpi * 0.25) p = onSeg(p, n.seg);
         }
         pts.push(p);
         await show([...pts]);
