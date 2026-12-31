@@ -1,9 +1,9 @@
 import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLabel, Command } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
-import { indoorChange } from "./fx.js";
+import { indoorChange, moveGlows } from "./fx.js";
 
-const VERSION = "3.69";
+const VERSION = "3.70";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -202,6 +202,7 @@ function carry(moves) {
     try {
       while (carryNext) {
         const now = carryNext; carryNext = null;
+        moveGlows(now).catch(console.warn);   // ไม่รอ จะได้ไม่หน่วงตัวโทเคน
         const to = new Map();
         for (const i of drawn || []) for (const [id, pos] of now) if (rides(meta(i), id) && !stuck.has(i.id)) to.set(i.id, pos);
         const missing = [...to.keys()].filter(id => !held.has(id));
@@ -865,7 +866,7 @@ function settleSoon() {
 }
 async function settleLamps() {
   if (walk?.pos || remotes.size || !(await OBR.scene.isReady())) return;
-  if (running) return settleSoon();
+  if (running || timer) return settleSoon();
   running = true;   // กันไม่ให้ render เพิ่ม/ลบแสงชนกัน
   try {
     const lamps = await OBR.scene.local.getItems(i => !!meta(i).lamp);
