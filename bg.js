@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
 
-const VERSION = "3.78";
+const VERSION = "3.80";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -132,10 +132,43 @@ function behindPoints(h, gap, walls = []) {
   const half = list => list.reduce((s, p) => { while (s.length > 1 && turn(s.at(-2), s.at(-1), p) <= 0) s.pop(); s.push(p); return s; }, []).slice(0, -1);
   const hull = [...half(pts), ...half([...pts].reverse())];
   const c = { x: hull.reduce((n, p) => n + p.x, 0) / hull.length, y: hull.reduce((n, p) => n + p.y, 0) / hull.length };
-  return hull.flatMap((p, i) => [p, along(p, hull[(i + 1) % hull.length], 0.5)]).map(p => {
+  return hull.map(p => {
     const len = Math.hypot(p.x - c.x, p.y - c.y) || 1, out = { x: (p.x - c.x) / len, y: (p.y - c.y) / len };
     return { q: { x: p.x + out.x * gap, y: p.y + out.y * gap }, out };
   });
+}
+// พื้นที่ใต้หลังคาของบ้าน แบ่งเป็นช่องย่อย (ใช้ความโปร่งใสของรูป หลังคารูปตัว L จึงไม่กินที่ว่าง)
+function footprint(h, step) {
+  const roofs = h.parts.filter(n => meta(n.item).roof), pts = roofs.flatMap(n => n.areas ? n.areas.flat() : n.pts);
+  if (!pts.length) return null;
+  const x0 = Math.min(...pts.map(p => p.x)), y0 = Math.min(...pts.map(p => p.y));
+  const nx = Math.ceil((Math.max(...pts.map(p => p.x)) - x0) / step), ny = Math.ceil((Math.max(...pts.map(p => p.y)) - y0) / step);
+  const cells = [], verts = new Map();
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const p = { x: x0 + (i + 0.5) * step, y: y0 + (j + 0.5) * step };
+    if (!roofs.some(n => covers(n, p))) continue;
+    cells.push({ i, j, p });
+    for (const [a, b] of [[i, j], [i + 1, j], [i, j + 1], [i + 1, j + 1]]) verts.set(a + "," + b, { x: x0 + a * step, y: y0 + b * step });
+  }
+  return { x0, y0, step, cells, verts: [...verts.values()] };
+}
+// เส้นรอบกลุ่มช่อง รวมช่องที่ต่อกันเป็นเส้นยาวเส้นเดียว
+function outlineOf({ x0, y0, step }, cells) {
+  const has = new Set(cells.map(c => c.i + "," + c.j)), rows = new Map(), cols = new Map();
+  const put = (m, k, v) => (m.get(k) || m.set(k, []).get(k)).push(v);
+  for (const { i, j } of cells) {
+    if (!has.has(i + "," + (j - 1))) put(rows, j, i);
+    if (!has.has(i + "," + (j + 1))) put(rows, j + 1, i);
+    if (!has.has((i - 1) + "," + j)) put(cols, i, j);
+    if (!has.has((i + 1) + "," + j)) put(cols, i + 1, j);
+  }
+  const out = [], runs = (m, seg) => { for (const [k, list] of m) {
+    list.sort((a, b) => a - b);
+    for (let s = 0, e = 1; e <= list.length; e++) if (list[e] !== list[e - 1] + 1) { out.push(seg(k, list[s], list[e - 1] + 1)); s = e; }
+  } };
+  runs(rows, (k, a, b) => [{ x: x0 + a * step, y: y0 + k * step }, { x: x0 + b * step, y: y0 + k * step }]);
+  runs(cols, (k, a, b) => [{ x: x0 + k * step, y: y0 + a * step }, { x: x0 + k * step, y: y0 + b * step }]);
+  return out;
 }
 const seeBlock = segs => segs.filter(s => !s.f?.noSight && !s.f?.win);   // เส้นที่บังสายตา
 const walkBlock = segs => segs.filter(s => !s.f?.pass);                  // เส้นที่กันเดิน
@@ -674,7 +707,7 @@ async function render() {
   };
   for (const s of seeBlock(segs)) addWall(s[0], s[1], block && !s.f?.pass, s.f?.one);
   for (const s of seeBlock(W.shell)) addWall(s[0], s[1], false, s.f?.one);
-  if (!open && viewLevel === 1 && eyes.length) for (const [a, b] of openings)
+  if (!open && !fogRoof && viewLevel === 1 && eyes.length) for (const [a, b] of openings)
     if (!eyes.some(e => reachSeg(e, [a, b]) <= e.r)) addWall(a, b, false, 0);
   if (!gm && !smoke) {
     const lit = viewers.filter(t => (meta(t).up?.level ?? 1) === viewLevel);
@@ -686,19 +719,33 @@ async function render() {
     }
           // หลังคาหมอก + "เห็นหลังบ้าน": กำแพงยังบังข้างในตามจริง แล้วเติมจุดมองรอบด้านไกลของบ้าน
       // รัศมี = ระยะมอง - ระยะถึงจุดนั้น จึงไม่เห็นไกลเกินระยะมองเดิม
-      if (fogRoof && !sm[NS]?.behindBlock) for (const t of lit) {
-        const r = reachOf(t, rangeOf(t));
-        for (const h of roofed) {
-          if (indoors(h, t.position)) continue;
-          const own = s => h.has(along(s[0], s[1], 0.5), dpi * 0.5);
-          behindPoints(h, dpi * 0.4, outline.filter(own).flat()).forEach(({ q, out: dir }, k) => {
-            const radius = Math.min(dpi * 6, Math.floor((r - Math.hypot(q.x - t.position.x, q.y - t.position.y)) / (dpi / 2)) * (dpi / 2));
-            const far = (q.x - t.position.x) * dir.x + (q.y - t.position.y) * dir.y > 0;
-            if (radius < dpi || !far || indoors(h, q) || sight.some(s => !own(s) && crosses(t.position, q, s))) return;
-            out.push(buildLight().position(q).sourceRadius(dpi * 0.15).attenuationRadius(radius).falloff(0.02).lightType("PRIMARY")
-              .metadata({ [NS]: { ours: true, key: `behind-${t.id}-${houseId(h)}-${k}-${radius}-${Math.round(q.x)},${Math.round(q.y)}` } }).build());
+      // เห็นทั้งแมพ: แสงไปไกล แต่ชายคาและในบ้านต้องเปิดตามระยะของโทเคน จึงครอบหลังคาส่วนที่เกินระยะไว้
+      const allMap = fogRoof && lit.some(t => rangeOf(t) >= 1000);
+      const foot = h => { S.foot ||= new Map(); const id = houseId(h);
+        return S.foot.get(id) ?? S.foot.set(id, footprint(h, dpi / 4)).get(id); };
+      if (allMap) for (const h of roofed) {
+        const f = !lifted(h) && foot(h);
+        if (!f) continue;
+        for (const [a, b] of outlineOf(f, f.cells.filter(c => !eyes.some(e => reachDist(e, c.p) <= e.r)))) addWall(a, b, false, 0);
+      }
+      if (fogRoof && !sm[NS]?.behindBlock) {
+        // กำแพงของบ้านที่มีหลังคาไม่บังรอบบ้าน ส่วนกำแพงอื่น (กำแพงเมือง หน้าผา) ยังบังตามปกติ
+        const others = sight.filter(s => !roofed.some(h => h.has(along(s[0], s[1], 0.5), dpi * 0.5)));
+        const aux = new Map();   // จุดเดียวกันใช้ดวงเดียว เอารัศมีที่ไกลสุดของทุกโทเคน
+        for (const t of lit) {
+          if (houses.some(h => indoors(h, t.position))) continue;
+          const r = reachOf(t, rangeOf(t)), far = rangeOf(t) >= 1000;
+          // เห็นทั้งแมพ: จุดมองอยู่นอกขอบหลังคา จะได้ไม่โดนส่วนที่ครอบไว้บัง
+          for (const h of roofed) behindPoints(h, dpi * 0.12, far ? foot(h)?.verts : outline.filter(s => h.has(along(s[0], s[1], 0.5), dpi * 0.5)).flat()).forEach(({ q }) => {
+            // เห็นทั้งแมพ = รัศมีคงที่ ดวงแสงไม่ต้องสร้างใหม่ตอนลาก
+            const radius = far ? r : Math.floor((r - Math.hypot(q.x - t.position.x, q.y - t.position.y)) / (dpi / 2)) * (dpi / 2);
+            if (radius < dpi || indoors(h, q) || others.some(s => crosses(t.position, q, s))) return;
+            const at = `${Math.round(q.x)},${Math.round(q.y)}`;
+            if (!(aux.get(at)?.radius >= radius)) aux.set(at, { q, radius });
           });
         }
+        for (const [at, { q, radius }] of aux) out.push(buildLight().position(q).sourceRadius(dpi * 0.05).attenuationRadius(radius).falloff(0.02).lightType("PRIMARY")
+          .metadata({ [NS]: { ours: true, key: `behind-${at}-${Math.round(radius)}` } }).build());
       }
 if (square) for (const seg of squareOutline(lit.map(t => ({ id: t.id, p: t.position, r: reachOf(t, rangeOf(t)) })))) addWall(seg[0], seg[1], false, 0, seg.owner);
   }
@@ -1148,7 +1195,10 @@ async function createWalkTool() {
   // ส่งตำแหน่งให้ Owlbear ไม่เกินราว 30 ครั้ง/วินาที ข้อความไม่กองจนหน่วง จุดล่าสุดถูกส่งเสมอ
   // Owlbear ไม่คำนวณหมอกใหม่ให้ดีเมื่อแค่เลื่อนแสงเดิม จึงสร้างดวงใหม่ทุกครึ่งช่อง (แบบเดียวกับตอนวาง)
   const relight = async (d, at) => {
-    if (d.lighting || running) return;
+    if (d.lighting || running) {
+      d.retry ??= setTimeout(() => { d.retry = null; if (!d.dead && d.pos) relight(d, d.pos); }, 60);
+      return;
+    }
     if (d.litAt && Math.hypot(at.x - d.litAt.x, at.y - d.litAt.y) < d.dpi / 2) return;
     d.lighting = running = true;
     try {
