@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
 
-const VERSION = "3.77";
+const VERSION = "3.78";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -584,7 +584,7 @@ async function render() {
     : h.roofs.filter(r => h.parts.find(n => n.item.id === r.id).lv <= up.level);
   const roofed = gm ? [] : houses.filter(h => roofsOn(h).length);
   const roofView = roofed.length > 0;
-  const behind = fogRoof || !!sm[NS]?.behindBlock, roofLayer = behind ? "CONTROL" : "ATTACHMENT", topLayer = behind ? "CONTROL" : "NOTE";
+  const behind = fogRoof || !!sm[NS]?.behindBlock, roofLayer = behind ? "CONTROL" : "ATTACHMENT", topLayer = behind && !fogRoof ? "CONTROL" : "NOTE";
   inClosed = p => roofed.some(h => indoors(h, p));
   // "เห็นหลังบ้าน" และผู้ดูอยู่นอกกำแพง: กำแพงชั้น 1 ไม่บังสายตาเลย (มีหรือไม่มีหลังคาก็ตาม)
   const enclosed = p => [...Array(8)].filter((_, k) => { const q = { x: p.x + Math.cos(k*Math.PI/4 + 0.01)*dpi*100, y: p.y + Math.sin(k*Math.PI/4 + 0.01)*dpi*100 };
@@ -692,7 +692,7 @@ async function render() {
           if (indoors(h, t.position)) continue;
           const own = s => h.has(along(s[0], s[1], 0.5), dpi * 0.5);
           behindPoints(h, dpi * 0.4, outline.filter(own).flat()).forEach(({ q, out: dir }, k) => {
-            const radius = Math.floor((r - Math.hypot(q.x - t.position.x, q.y - t.position.y)) / (dpi / 2)) * (dpi / 2);
+            const radius = Math.min(dpi * 6, Math.floor((r - Math.hypot(q.x - t.position.x, q.y - t.position.y)) / (dpi / 2)) * (dpi / 2));
             const far = (q.x - t.position.x) * dir.x + (q.y - t.position.y) * dir.y > 0;
             if (radius < dpi || !far || indoors(h, q) || sight.some(s => !own(s) && crosses(t.position, q, s))) return;
             out.push(buildLight().position(q).sourceRadius(dpi * 0.15).attenuationRadius(radius).falloff(0.02).lightType("PRIMARY")
@@ -1146,6 +1146,24 @@ async function createWalkTool() {
     return OBR.scene.grid.snapPosition(p, undefined, !odd, odd);
   };
   // ส่งตำแหน่งให้ Owlbear ไม่เกินราว 30 ครั้ง/วินาที ข้อความไม่กองจนหน่วง จุดล่าสุดถูกส่งเสมอ
+  // Owlbear ไม่คำนวณหมอกใหม่ให้ดีเมื่อแค่เลื่อนแสงเดิม จึงสร้างดวงใหม่ทุกครึ่งช่อง (แบบเดียวกับตอนวาง)
+  const relight = async (d, at) => {
+    if (d.lighting || running) return;
+    if (d.litAt && Math.hypot(at.x - d.litAt.x, at.y - d.litAt.y) < d.dpi / 2) return;
+    d.lighting = running = true;
+    try {
+      const ids = d.group.map(m => m.id);
+      const old = await OBR.scene.local.getItems(i => ids.includes(meta(i).lamp));
+      if (!old.length || d.dead) return;
+      const next = old.map(l => ({ ...l, id: `hf-${crypto.randomUUID()}`, attachedTo: undefined,
+        position: shift(d, d.group.find(m => m.id === meta(l).lamp), at) }));
+      await OBR.scene.local.addItems(next);
+      await OBR.scene.local.deleteItems(old.map(l => l.id));
+      if (drawn) drawn = drawn.map(i => next[old.findIndex(o => o.id === i.id)] || i);
+      held.clear(); d.litAt = { ...at };
+    } catch (e) { console.warn(e); }
+    finally { d.lighting = running = false; if (again) update(); }
+  };
   const send = d => {
     if (d.timer) return;
     d.timer = setTimeout(() => {
@@ -1153,7 +1171,7 @@ async function createWalkTool() {
       if (d.dead || d.sprung || !d.pos) return;
       d.sent = Date.now();
       d.update(place(d, d.pos));
-      carry(new Map(d.group.map(m => [m.id, shift(d, m, d.pos)])));
+      carry(new Map(d.group.map(m => [m.id, shift(d, m, d.pos)]))).then(() => d.dead || !d.pos ? null : relight(d, d.pos));
     }, Math.max(0, 33 - (Date.now() - (d.sent || 0))));
   };
   const step = async (d, p) => {
