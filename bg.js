@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
 
-const VERSION = "3.80";
+const VERSION = "3.81";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -605,7 +605,7 @@ async function render() {
   // หลังคาหายทั้งหลังเมื่อ: อยู่ในบ้าน / อยู่ชั้นบนของบ้านนั้น
   // อยู่ข้างนอก = หลังคาถูกเจาะเฉพาะส่วนที่มองลอดประตูเปิด/หน้าต่างเข้าไปเห็น
   // ทดลอง: ย้ายรูปหลังคาไปชั้นหมอก Owlbear จะเปิดให้เห็นเองตามวงมองและกำแพง
-  const fogRoof = !!sm[NS]?.fogRoof;
+  const fogRoof = sm[NS]?.fogRoof !== false;
   const onTop = !!up && openAt(houses, up.level, main.position, dpi * 0.25);
   const lifted = h => (up && !onTop && h === home) || mine.some(t => !meta(t).up && indoors(h, t.position));
   // หลังคาที่ยังต้องแสดงของบ้านนี้: เดินชั้นล่างในบ้าน = ไม่แสดง / อยู่ชั้นบน = ผืนที่อยู่ไม่สูงกว่าเรายังเห็น
@@ -1610,7 +1610,7 @@ OBR.onReady(() => {
   OBR.scene.onReadyChange(() => { frame = drawn = shownButtons = still = houseMemo = ftMemo = null; changes++; lastSig = ""; primed = false; spots.clear(); update(); });
   OBR.player.onChange(p => {
     frame = null; changes++;
-    if (liveMode !== null) setLive(p.metadata[REALTIME] === true);
+    if (liveMode !== null) setLive(p.metadata[REALTIME] !== false);
     const pick = String(p.selection);
     if (pick !== lastPick) { lastPick = pick; pressSelected(p.selection).catch(console.error); update(); }
     snapOn = p.metadata[NS + "/snap"] !== false;
@@ -1633,6 +1633,6 @@ OBR.onReady(() => {
   OBR.player.getRole().then(r => r === "GM" && createLineMenus()).catch(console.error);
   createLockMenu().catch(console.error);
   OBR.tool.getActiveTool().then(t => { editing = t === TOOL; update(); }).catch(console.error);
-  OBR.player.getMetadata().then(m => setLive(m[REALTIME] === true)).catch(console.error);
+  OBR.player.getMetadata().then(m => setLive(m[REALTIME] !== false)).catch(console.error);
   createTools().catch(e => OBR.notification.show("House Floors: " + e.message, "ERROR"));
 });
