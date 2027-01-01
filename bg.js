@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof, loadError, cropMap, plate } from "./roof.js";
 
-const VERSION = "3.82";
+const VERSION = "3.84";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -606,7 +606,7 @@ async function render() {
   // อยู่ข้างนอก = หลังคาถูกเจาะเฉพาะส่วนที่มองลอดประตูเปิด/หน้าต่างเข้าไปเห็น
   // ทดลอง: ย้ายรูปหลังคาไปชั้นหมอก Owlbear จะเปิดให้เห็นเองตามวงมองและกำแพง
   // โหมดผสม: ยืนนอกบ้าน กำแพงบ้านไม่เข้าหมอก (ไม่มีเงาหลังบ้าน) หลังคา/แผ่นทึบปิดข้างในแทน แล้วเจาะตรงประตูเปิด/หน้าต่าง
-  const cover = sm[NS]?.cover !== false;
+  const cover = sm[NS]?.cover === true;
   const fogRoof = !cover && sm[NS]?.fogRoof !== false;
   const plates = new Map();
   if (cover && !gm) {
@@ -975,7 +975,14 @@ async function settleLamps() {
     if (!lamps.length) return;
     const tokens = new Map((await OBR.scene.items.getItems(lamps.map(l => meta(l).lamp))).map(t => [t.id, t.position]));
     const spot = p => `${Math.round(p.x)},${Math.round(p.y)}`;
-    const stale = lamps.filter(l => { const p = tokens.get(meta(l).lamp); return p && (!l.attachedTo || lampAt.get(meta(l).lamp) !== spot(p)); });
+    const off = l => { const p = tokens.get(meta(l).lamp); return Math.hypot(l.position.x - p.x, l.position.y - p.y) > 1; };
+    const moved = l => lampAt.has(meta(l).lamp) && lampAt.get(meta(l).lamp) !== spot(tokens.get(meta(l).lamp));
+    const known = lamps.filter(l => tokens.has(meta(l).lamp));
+    // แสงที่อยู่ตรงโทเคนแล้ว (หลังลาก) แค่เกาะกลับ ไม่สร้างดวงซ้อน เงาจะได้ไม่กระตุก
+    const loose = known.filter(l => !l.attachedTo && !off(l));
+    const stale = known.filter(l => off(l) || (l.attachedTo && moved(l)));
+    for (const l of known) if (!stale.includes(l)) lampAt.set(meta(l).lamp, spot(tokens.get(meta(l).lamp)));
+    if (loose.length) await OBR.scene.local.updateItems(loose.map(l => l.id), list => list.forEach(l => { l.attachedTo = meta(l).on; }));
     if (!stale.length) return;
     // เพิ่มดวงใหม่ก่อนค่อยลบดวงเก่า จอจะได้ไม่มืดวาบ
     await OBR.scene.local.addItems(stale.map(l => ({ ...l, id: `hf-${crypto.randomUUID()}`, attachedTo: meta(l).on, position: { ...tokens.get(meta(l).lamp) } })));

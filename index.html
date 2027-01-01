@@ -43,7 +43,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.82", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "3.84", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -325,7 +325,7 @@ setTimeout(() => { try { const id = localStorage.getItem("hf-tab"); tabsEl.query
       choice("อยู่นอกบ้าน (ทุกคน)", "behindBlock", [[false, "เห็นหลังบ้าน"], [true, "บ้านบัง"]]),
       choice("รูปทรงระยะมอง", "shape", [["circle", "วงกลม"], ["square", "ช่อง D&D"]]),
       switchRow("ผู้เล่นแชร์สายตากัน", async () => !!(await sceneMeta()).shared, v => setScene({ shared: v }), "ปิด = ต่างคนต่างเห็น • เปิด = เห็นรวมกันทั้งทีม (เฉพาะชั้นเดียวกัน)")));
-    p.append(card("หลังคา", switchRow("โหมดผสม (ทดลอง)", async () => (await sceneMeta()).cover !== false, v => setScene({ cover: v }), "ไม่มีเงาหลังบ้าน • มองลอดประตู/หน้าต่างได้ • เปิดแล้วสวิตช์หลังคาเป็นหมอกไม่มีผล"), switchRow("หลังคาเป็นหมอก", async () => (await sceneMeta()).fogRoof !== false, v => setScene({ fogRoof: v }), "ต้องเปิดความมืด และตั้งระยะมองของโทเคน"), $("div", { className: "chip", style: "white-space:normal", textContent: "หลังคาของบ้านจะหายทั้งผืนเมื่อเข้าไปในบ้าน หรือมองเห็นประตูที่เปิด/หน้าต่างจากข้างนอก ส่วนที่มองไม่ถึงจะมืดด้วยหมอก" })));
+    p.append(card("หลังคา", switchRow("โหมดผสม (ทดลอง)", async () => (await sceneMeta()).cover === true, v => setScene({ cover: v }), "ไม่มีเงาหลังบ้าน • มองลอดประตู/หน้าต่างได้ • เปิดแล้วสวิตช์หลังคาเป็นหมอกไม่มีผล"), switchRow("หลังคาเป็นหมอก", async () => (await sceneMeta()).fogRoof !== false, v => setScene({ fogRoof: v }), "ต้องเปิดความมืด และตั้งระยะมองของโทเคน"), $("div", { className: "chip", style: "white-space:normal", textContent: "หลังคาของบ้านจะหายทั้งผืนเมื่อเข้าไปในบ้าน หรือมองเห็นประตูที่เปิด/หน้าต่างจากข้างนอก ส่วนที่มองไม่ถึงจะมืดด้วยหมอก" })));
     p.append(card("การเดิน", switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "สำหรับผู้เล่น"),
       switchRow("กัน GM ด้วย", async () => !!(await sceneMeta()).blockGM, v => setScene({ blockGM: v }), "เปิดไว้ตอนทดสอบกำแพง/หน้าต่าง")));
   });
