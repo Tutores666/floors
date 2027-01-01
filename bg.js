@@ -2,7 +2,7 @@ import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLab
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
 import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
 
-const VERSION = "3.75";
+const VERSION = "3.77";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -121,6 +121,22 @@ const gapsOf = (here, editing) => here.filter(i => ["window", "gap"].includes(me
 // แต่ละเส้นพกค่าที่ตั้งจากเมนูไว้ใน .f (noSight, win, pass, one)
 const tag = (segs, f) => segs.map(s => Object.assign(s, { f }));
 const cutAll = (list, gaps, dpi) => list.flatMap(i => edges(points(i)).flatMap(s => tag(cutGaps(s, gaps.filter(g => g.id !== i.id), dpi * 0.2), meta(i))));
+function behindPoints(h, gap, walls = []) {
+  // ใช้มุมกำแพงของบ้านก่อน ไม่ได้วาดกำแพงค่อยใช้กรอบรูปชั้น/หลังคา
+  let pts = walls.length ? walls.slice() : h.parts.filter(n => !meta(n.item).roof).flatMap(n => n.areas ? n.areas.flat() : n.pts ?? [])
+    ;
+  if (pts.length < 3) pts = h.parts.flatMap(n => n.pts ?? []);
+  pts.sort((a, b) => a.x - b.x || a.y - b.y);
+  if (pts.length < 3) return [];
+  const turn = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const half = list => list.reduce((s, p) => { while (s.length > 1 && turn(s.at(-2), s.at(-1), p) <= 0) s.pop(); s.push(p); return s; }, []).slice(0, -1);
+  const hull = [...half(pts), ...half([...pts].reverse())];
+  const c = { x: hull.reduce((n, p) => n + p.x, 0) / hull.length, y: hull.reduce((n, p) => n + p.y, 0) / hull.length };
+  return hull.flatMap((p, i) => [p, along(p, hull[(i + 1) % hull.length], 0.5)]).map(p => {
+    const len = Math.hypot(p.x - c.x, p.y - c.y) || 1, out = { x: (p.x - c.x) / len, y: (p.y - c.y) / len };
+    return { q: { x: p.x + out.x * gap, y: p.y + out.y * gap }, out };
+  });
+}
 const seeBlock = segs => segs.filter(s => !s.f?.noSight && !s.f?.win);   // เส้นที่บังสายตา
 const walkBlock = segs => segs.filter(s => !s.f?.pass);                  // เส้นที่กันเดิน
 // ความสูงกำแพง: level = ชั้นที่วาด, top = ชั้นสูงสุดที่กำแพงสูงถึง (ไม่ตั้ง = สูงชั้นเดียว)
@@ -668,7 +684,23 @@ async function render() {
         .sourceRadius(dpi * 0.15).attenuationRadius(radius).falloff(0.02).lightType("PRIMARY")
         .metadata({ [NS]: { ours: true, lamp: t.id, on: grips.get(t.id) ?? t.id, key: `light-${t.id}-${Math.round(radius)}-${grips.get(t.id) ?? ""}-${rest.get(t.id)}` } }).build());
     }
-    if (square) for (const seg of squareOutline(lit.map(t => ({ id: t.id, p: t.position, r: reachOf(t, rangeOf(t)) })))) addWall(seg[0], seg[1], false, 0, seg.owner);
+          // หลังคาหมอก + "เห็นหลังบ้าน": กำแพงยังบังข้างในตามจริง แล้วเติมจุดมองรอบด้านไกลของบ้าน
+      // รัศมี = ระยะมอง - ระยะถึงจุดนั้น จึงไม่เห็นไกลเกินระยะมองเดิม
+      if (fogRoof && !sm[NS]?.behindBlock) for (const t of lit) {
+        const r = reachOf(t, rangeOf(t));
+        for (const h of roofed) {
+          if (indoors(h, t.position)) continue;
+          const own = s => h.has(along(s[0], s[1], 0.5), dpi * 0.5);
+          behindPoints(h, dpi * 0.4, outline.filter(own).flat()).forEach(({ q, out: dir }, k) => {
+            const radius = Math.floor((r - Math.hypot(q.x - t.position.x, q.y - t.position.y)) / (dpi / 2)) * (dpi / 2);
+            const far = (q.x - t.position.x) * dir.x + (q.y - t.position.y) * dir.y > 0;
+            if (radius < dpi || !far || indoors(h, q) || sight.some(s => !own(s) && crosses(t.position, q, s))) return;
+            out.push(buildLight().position(q).sourceRadius(dpi * 0.15).attenuationRadius(radius).falloff(0.02).lightType("PRIMARY")
+              .metadata({ [NS]: { ours: true, key: `behind-${t.id}-${houseId(h)}-${k}-${radius}-${Math.round(q.x)},${Math.round(q.y)}` } }).build());
+          });
+        }
+      }
+if (square) for (const seg of squareOutline(lit.map(t => ({ id: t.id, p: t.position, r: reachOf(t, rangeOf(t)) })))) addWall(seg[0], seg[1], false, 0, seg.owner);
   }
 
   // จอ DM: เส้นของชั้นที่กำลังแก้ (ตัดช่องประตู/หน้าต่างแล้ว) ชั้นอื่นซ่อน
