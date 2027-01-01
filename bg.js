@@ -1,8 +1,8 @@
 import OBR, { buildPath, buildWall, buildLight, buildCurve, buildImage, buildLabel, Command } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { NS, inPoly, findHouses, houseById, houseAt, houseOfToken, houseId, setFloor, outdated, onFloor, connected, covers, maskFailed, landing, openAt } from "./house.js";
-import { sightArea, cutRoof, warmRoof, loadError, cropMap } from "./roof.js";
+import { sightArea, cutRoof, warmRoof, loadError, cropMap, plate } from "./roof.js";
 
-const VERSION = "3.81";
+const VERSION = "3.82";
 const meta = i => i.metadata[NS] || {};
 let lastSig = "", maskWarned = false, running = false, again = false;
 let level = 1, snapOn = true, mainId = null, wallTop = 0;   // mainId = โทเคนที่ผู้เล่นกำลังคุม
@@ -454,7 +454,7 @@ async function render() {
   // ลำดับซ้อนระหว่างหลังคาหลายผืน: ใช้ลำดับเดิมของรูป แต่เป็นเลขเล็กๆ จะได้ไม่ทับโทเคนที่ยืนบนหลังคา
   const roofOrder = houses.flatMap(h => h.roofs).sort((a, b) => (meta(a).z0?.zIndex ?? a.zIndex) - (meta(b).z0?.zIndex ?? b.zIndex)).map(r => r.id);
   const roofZ = r => 10 + roofOrder.indexOf(r.id);
-  const roofLv = (h, r) => h.parts.find(n => n.item.id === r.id).lv;
+  const roofLv = (h, r) => h.parts.find(n => n.item.id === r.id)?.lv ?? 2;   // แผ่นทึบไม่อยู่ใน parts
   // จอ DM: หลังคาของชั้นที่กำลังดู (โทเคนบนหลังคาจะได้เห็นว่ายืนอยู่บนอะไร)
   const dmRoofs = h => { for (const r of h.roofs) if (roofLv(h, r) === level) out.push(copy(`dmroof-${r.id}`, r, { layer: "ATTACHMENT", zIndex: roofZ(r), disableAutoZIndex: true, visible: true })); };
   const boxOf = h => { const x = h.parts.flatMap(n => [n.b.x0, n.b.x1]), y = h.parts.flatMap(n => [n.b.y0, n.b.y1]);
@@ -605,24 +605,37 @@ async function render() {
   // หลังคาหายทั้งหลังเมื่อ: อยู่ในบ้าน / อยู่ชั้นบนของบ้านนั้น
   // อยู่ข้างนอก = หลังคาถูกเจาะเฉพาะส่วนที่มองลอดประตูเปิด/หน้าต่างเข้าไปเห็น
   // ทดลอง: ย้ายรูปหลังคาไปชั้นหมอก Owlbear จะเปิดให้เห็นเองตามวงมองและกำแพง
-  const fogRoof = sm[NS]?.fogRoof !== false;
+  // โหมดผสม: ยืนนอกบ้าน กำแพงบ้านไม่เข้าหมอก (ไม่มีเงาหลังบ้าน) หลังคา/แผ่นทึบปิดข้างในแทน แล้วเจาะตรงประตูเปิด/หน้าต่าง
+  const cover = sm[NS]?.cover !== false;
+  const fogRoof = !cover && sm[NS]?.fogRoof !== false;
+  const plates = new Map();
+  if (cover && !gm) {
+    const color = await OBR.scene.fog.getColor().catch(() => null) || "#222222";
+    for (const h of houses) {
+      if (h.roofs.length) continue;
+      const polys = walls1.filter(i => meta(i).wall === "house" && h.ids.has(i.id)).map(i => points(i));
+      const p = polys.length ? await plate(polys, dpi, color) : null;
+      if (p) plates.set(h, { ...buildImage(p.image, p.grid).position(p.position).build(), id: "plate-" + houseId(h) });
+    }
+  }
+  const roofsOf = h => plates.has(h) ? [plates.get(h)] : h.roofs;
   const onTop = !!up && openAt(houses, up.level, main.position, dpi * 0.25);
   const lifted = h => (up && !onTop && h === home) || mine.some(t => !meta(t).up && indoors(h, t.position));
   // หลังคาที่ยังต้องแสดงของบ้านนี้: เดินชั้นล่างในบ้าน = ไม่แสดง / อยู่ชั้นบน = ผืนที่อยู่ไม่สูงกว่าเรายังเห็น
   const standing = h => onTop && h === home;   // ตัวที่คุมอยู่ยืนบนหลังคา/พื้นกลางแจ้งของหลังนี้
   // มองเห็นช่องเปิดของบ้าน (ประตูเปิด/หน้าต่าง) จากข้างนอก = เอาหลังคาหลังนั้นออกทั้งผืน แล้วให้หมอกบังส่วนที่มองไม่ถึง
-  const peek = h => !fogRoof && !up && openings.some(([a, b]) => { const m = along(a, b, 0.5); return h.has(m, dpi * 0.5) && sees(m); });
-  const roofsOn = h => peek(h) ? [] : standing(h) || !lifted(h) ? h.roofs
+  const peek = h => !cover && !fogRoof && !up && openings.some(([a, b]) => { const m = along(a, b, 0.5); return h.has(m, dpi * 0.5) && sees(m); });
+  const roofsOn = h => peek(h) ? [] : standing(h) || !lifted(h) ? roofsOf(h)
     : mine.some(t => !meta(t).up && indoors(h, t.position)) ? []
-    : h.roofs.filter(r => h.parts.find(n => n.item.id === r.id).lv <= up.level);
+    : roofsOf(h).filter(r => roofLv(h, r) <= up.level);
   const roofed = gm ? [] : houses.filter(h => roofsOn(h).length);
   const roofView = roofed.length > 0;
-  const behind = fogRoof || !!sm[NS]?.behindBlock, roofLayer = behind ? "CONTROL" : "ATTACHMENT", topLayer = behind && !fogRoof ? "CONTROL" : "NOTE";
+  const behind = !cover && (fogRoof || !!sm[NS]?.behindBlock), roofLayer = behind ? "CONTROL" : "ATTACHMENT", topLayer = behind && !fogRoof ? "CONTROL" : "NOTE";
   inClosed = p => roofed.some(h => indoors(h, p));
   // "เห็นหลังบ้าน" และผู้ดูอยู่นอกกำแพง: กำแพงชั้น 1 ไม่บังสายตาเลย (มีหรือไม่มีหลังคาก็ตาม)
   const enclosed = p => [...Array(8)].filter((_, k) => { const q = { x: p.x + Math.cos(k*Math.PI/4 + 0.01)*dpi*100, y: p.y + Math.sin(k*Math.PI/4 + 0.01)*dpi*100 };
     return outline.some(s => crosses(p, q, s)); }).length >= 7;
-  const open = !behind && !gm && viewers.length > 0 && viewers.every(t => !meta(t).up && !enclosed(t.position));
+  const open = !cover && !behind && !gm && viewers.length > 0 && viewers.every(t => !meta(t).up && !enclosed(t.position));
   // ชุดกำแพงเปลี่ยนเฉพาะเมื่อ หลังคาที่ปิด/ชั้นที่ดู เปลี่ยน ไม่ใช่ทุกเฟรม
   const peeked = gm ? [] : houses.filter(peek);   // บ้านที่กำลังมองลอดเข้าไป: กำแพงต้องบังตามจริง ไม่งั้นเห็นข้างในหมด
   const inPeek = i => peeked.some(h => edges(points(i)).some(([a, b]) => h.has(along(a, b, 0.5), dpi * 0.75)));
@@ -658,7 +671,7 @@ async function render() {
     const lv = levelNow(t), e = { id: t.id, p: live ? { x: near(t.position.x), y: near(t.position.y) } : t.position, square,
       r: reachOf(t, Math.min(rangeOf(t), 60)) };   // รัศมีเดียวกับแสง
     // ชั้น 1 ใช้กำแพงชุดเดียวกับที่ส่งเข้าหมอก (ปิดสวิตช์ = เจาะแค่ถึงกำแพงบ้าน) ชั้นอื่นใช้กำแพงของชั้นนั้น
-    const walls = lv !== 1 ? sightOn(lv) : !behind && sm[NS]?.roofRing !== false && viewLevel === 1 ? seeBlock([...segs, ...W.shell]) : sight;
+    const walls = lv !== 1 ? sightOn(lv) : cover ? sight : !behind && sm[NS]?.roofRing !== false && viewLevel === 1 ? seeBlock([...segs, ...W.shell]) : sight;
     return sightArea(e, walls);
   })()).get(t.id);
   const areasUnder = top => roofView && cutSize ? viewers.filter(t => levelNow(t) < top).map(areaOf) : [];
@@ -707,7 +720,7 @@ async function render() {
   };
   for (const s of seeBlock(segs)) addWall(s[0], s[1], block && !s.f?.pass, s.f?.one);
   for (const s of seeBlock(W.shell)) addWall(s[0], s[1], false, s.f?.one);
-  if (!open && !fogRoof && viewLevel === 1 && eyes.length) for (const [a, b] of openings)
+  if (!cover && !open && !fogRoof && viewLevel === 1 && eyes.length) for (const [a, b] of openings)
     if (!eyes.some(e => reachSeg(e, [a, b]) <= e.r)) addWall(a, b, false, 0);
   if (!gm && !smoke) {
     const lit = viewers.filter(t => (meta(t).up?.level ?? 1) === viewLevel);

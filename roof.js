@@ -171,3 +171,25 @@ export async function cropMap(maps, box, dpi, max = 768) {
   if (cuts.size > 64) cuts.delete(cuts.keys().next().value);
   return crop;
 }
+
+// บ้านที่ไม่มีรูปหลังคา: สร้างแผ่นทึบตามกรอบบ้าน แล้วเจาะด้วยวิธีเดียวกับหลังคา
+const plates = new Map();
+export async function plate(polys, dpi, color) {
+  const key = JSON.stringify([polys, color]);
+  if (plates.has(key)) return plates.get(key);
+  const all = polys.flat(), xs = all.map(p => p.x), ys = all.map(p => p.y);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys), bw = Math.max(...xs) - x0, bh = Math.max(...ys) - y0;
+  if (!(bw > 0 && bh > 0)) return null;
+  const k = 512 / Math.max(bw, bh), w = Math.max(1, Math.round(bw * k)), h = Math.max(1, Math.round(bh * k));
+  const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext("2d");
+  ctx.fillStyle = color;
+  for (const poly of polys) {
+    ctx.beginPath();
+    poly.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"]((p.x - x0) * k, (p.y - y0) * k));
+    ctx.closePath(); ctx.fill();
+  }
+  const url = await dataUrl(await canvas.convertToBlob({ type: "image/webp", quality: 0.8 }));
+  const out = { image: { url, mime: url.slice(5, url.indexOf(";")), width: w, height: h }, grid: { dpi: w * dpi / bw, offset: { x: 0, y: 0 } }, position: { x: x0, y: y0 } };
+  plates.set(key, out);
+  return out;
+}
