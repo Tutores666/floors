@@ -321,6 +321,7 @@ setTimeout(() => { try { const id = localStorage.getItem("hf-tab"); tabsEl.query
     p.append(card("ความมืด",
       switchRow("เปิดความมืด (หมอก)", () => OBR.scene.fog.getFilled(), v => OBR.scene.fog.setFilled(v)),
       $("div", { className: "chip", style: "white-space:normal", textContent: "ระยะมองตั้งรายโทเคนที่แท็บชั้น" }),
+      switchRow("เห็นทั้งแมพ (ไม่จำกัดระยะมอง)", async () => !!(await sceneMeta()).seeAll, v => setScene({ seeAll: v }), "ใช้คู่กับ \"ไม่มีเงา\" = เห็นทั้งแมพ แต่ไม่เห็นในบ้าน • กำแพงนอกบ้านยังบังเหมือนเดิม"),
       choice("เงาหลังบ้าน", "noShadow", [[false, "มีเงา"], [true, "ไม่มีเงา"]]),
       $("div", { className: "chip", style: "white-space:normal", textContent: "มีเงา = กำแพงบ้านบังจริง มองลอดประตูเปิด/หน้าต่างได้ • ไม่มีเงา = เห็นรอบบ้านหมด แต่มองลอดเข้าบ้านไม่ได้" }),
       choice("รูปทรงระยะมอง", "shape", [["circle", "วงกลม"], ["square", "ช่อง D&D"]]),

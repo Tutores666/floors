@@ -61,6 +61,22 @@ function crosses(a, b, [c, d]) {
   const side = (p, q, r) => Math.sign((q.x-p.x)*(r.y-p.y) - (q.y-p.y)*(r.x-p.x));
   return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
 }
+// ── ชนกำแพงที่ขอบตัวโทเคน (ไม่ใช่แค่จุดกลาง) ──
+const BODY = 0.4;   // รัศมีตัว ต่อความกว้าง 1 ช่อง (0.5 = เต็มช่อง จะเข้าประตูกว้าง 1 ช่องยากมาก)
+// ทางเดิน a→b ชนเส้น s ไหม: ตัดข้าม หรือ ขอบตัวเข้าใกล้เส้นกว่าเดิมจนเกยเส้น (ถอยออก/ไถลตามแนวได้)
+function bumps(a, b, s, r) {
+  if (crosses(a, b, s)) return true;
+  const near = Math.min(segDist(a, s), segDist(b, s), segDist(s[0], [a, b]), segDist(s[1], [a, b]));
+  return near < r - 0.5 && near < segDist(a, s) - 0.01;
+}
+// ดันจุด p ออกจากกำแพงให้ขอบตัวแตะเส้นพอดี (ช่วยให้ไถลเลี้ยวผ่านขอบประตูได้)
+function pushOut(p, walls, r) {
+  for (let n = 0; n < 4; n++) for (const s of walls) {
+    const c = onSeg(p, s), d = Math.hypot(p.x - c.x, p.y - c.y);
+    if (d > 0.001 && d < r) p = { x: c.x + (p.x - c.x) * r / d, y: c.y + (p.y - c.y) * r / d };
+  }
+  return p;
+}
 // มีทางเดินอ้อมจาก a ไป b โดยไม่ข้ามกำแพงไหม (การย้ายปกติรู้แค่จุดเริ่มกับจุดปล่อย)
 function reachable(a, b, walls, dpi) {
   const step = dpi / 4, pad = dpi * 10, key = (i, j) => i + "," + j;
@@ -343,16 +359,26 @@ async function render() {
   }
   // โทเคนที่เราเพิ่งขยับ: กันเดินทะลุบ้านที่หลังคาปิด และหลุม/วาร์ปอัตโนมัติ
   for (const t of live ? [] : tokens) {
-    const now = { x: t.position.x, y: t.position.y, lv: meta(t).up?.level ?? 1 }, prev = seen.get(t.id);
+    let now = { x: t.position.x, y: t.position.y, lv: meta(t).up?.level ?? 1 }; const prev = seen.get(t.id);
     seen.set(t.id, now);
     if (!prev || (prev.x === now.x && prev.y === now.y) || t.lastModifiedUserId !== me) continue;
     const stops = [...(now.lv === 1 && inClosed(now) && !inClosed(prev) ? hiddenWalls : []), ...(now.lv === softWalls.lv ? softWalls.list : [])];
-    if (!walked.delete(t.id) && (!gm || sm[NS]?.blockGM) && sm[NS]?.block !== false && now.lv === prev.lv
+    const check = !walked.delete(t.id) && (!gm || sm[NS]?.blockGM) && sm[NS]?.block !== false && now.lv === prev.lv;
+    if (check
       && stops.some(s => crosses(prev, now, s)) && !reachable(prev, now, stops, dpi)) {
       seen.set(t.id, prev);
       OBR.notification.show("ติดกำแพง/หน้าต่าง จึงย้ายกลับ", "WARNING");
       await OBR.scene.items.updateItems([t.id], l => l.forEach(i => { i.position = { x: prev.x, y: prev.y }; }));
       continue;
+    }
+    if (check) {   // วางแล้วตัวเกยกำแพง: ขยับออกให้ขอบแตะเส้นพอดี
+      const walls = walkBlock(wallSegs(items.filter(i => meta(i).wall), now.lv, dpi));
+      const o = pushOut(now, walls, cellsOf(t) * dpi * BODY);
+      if (Math.hypot(o.x - now.x, o.y - now.y) > 1 && !walls.some(s => crosses(now, o, s))) {
+        now = { ...now, x: o.x, y: o.y };
+        seen.set(t.id, now);
+        await OBR.scene.items.updateItems([t.id], l => l.forEach(i => { i.position = { x: o.x, y: o.y }; }));
+      }
     }
     const inside = (p, s) => Math.hypot(p.x - stairAt(s).x, p.y - stairAt(s).y) < dpi * 0.5;
     const trap = items.find(s => (meta(s).auto || (sm[NS]?.autoStairs && meta(s).stairs && meta(s).to)) && meta(s).level === now.lv && inside(now, s) && !(prev.lv === now.lv && inside(prev, s)));
@@ -470,7 +496,7 @@ async function render() {
   if (!gm) for (const t of tokens) {
     const u = meta(t).up;
     if (!u || t.visible === false || mine.includes(t) || out.some(i => meta(i).key.startsWith(`ghost-${t.id}-`)) || !openAt(houses, u.level, t.position, dpi * 0.25)) continue;
-    if (viewers.some(v => reachDist({ p: v.position, square }, t.position) <= reachOf(v, ownRange(v))
+    if (viewers.some(v => reachDist({ p: v.position, square }, t.position) <= reachOf(v, rangeOf(v))
       && !sightOn(u.level).some(s => crosses(v.position, t.position, s)))) ghost(t);
   }
 
@@ -526,7 +552,7 @@ async function render() {
   const ownRange = t => Number(meta(t).range) || 0;   // ระยะรายโทเคน (ช่อง) ยังไม่ตั้ง = เห็นแค่ช่องตัวเอง
   const ranges = new Map();   // ใช้ซ้ำหลายจุดในรอบเดียว (ไอคอนประตู/แสง/กรอบสี่เหลี่ยม)
   const noShadow = noShadowMode = !!sm[NS]?.noShadow;   // ไม่มีเงา = กำแพงบ้านที่เราไม่ได้อยู่ข้างใน ไม่เข้าหมอก
-  const rangeOf = t => ranges.get(t.id) ?? ranges.set(t.id, meta(t).far ? 1000 : ownRange(t)).get(t.id);   // "มองยาว" ใช้ทั้งในและนอกบ้าน
+  const rangeOf = t => ranges.get(t.id) ?? ranges.set(t.id, meta(t).far || sm[NS]?.seeAll ? 1000 : ownRange(t)).get(t.id);   // "มองยาว" ใช้ทั้งในและนอกบ้าน
   const square = sm[NS]?.shape === "square";
   // ระยะนับจากขอบช่องที่โทเคนยืน (ไม่ใช่จากกลางตัว)
   const reachOf = (t, r) => (cellsOf(t) / 2 + r) * dpi;
@@ -600,15 +626,14 @@ async function render() {
       }
     }
   }
-  // ชายคาที่ยื่นออกมาต้องไม่ซ่อนของที่อยู่นอกกำแพง: วาดโทเคนและประตูที่มองเห็นทับบนหลังคา
+  // ชายคาที่ยื่นออกมาต้องไม่ซ่อนของที่อยู่นอกกำแพง: วาดโทเคนที่มองเห็นทับบนหลังคา (ไม่วาดเส้นประตูให้ผู้เล่น)
+  // มองจากชั้นบน (ผ่านหน้าต่าง) ต้องเห็นคนที่ยืนใต้ชายคาข้างนอกด้วย
+  const seenAbove = q => viewers.some(v => meta(v).up && reachDist({ p: v.position, square }, q) <= reachOf(v, rangeOf(v))
+    && !sightOn(meta(v).up.level).some(s => crosses(v.position, q, s)));
   for (const h of roofed) {
     if (standing(h)) continue;   // มองจากบนหลังคา ไม่เห็นคนใต้ชายคา
-    for (const t of tokens) if (!meta(t).up && t.visible !== false && h.has(t.position) && !indoors(h, t.position) && (viewers.some(m => m.id === t.id) || sees(t.position)))
+    for (const t of tokens) if (!meta(t).up && t.visible !== false && h.has(t.position) && !indoors(h, t.position) && (viewers.some(m => m.id === t.id) || sees(t.position) || seenAbove(t.position)))
       out.push(copy(`eave-${topLayer}-${t.id}-${t.image.url}-${rest.get(t.id)}`, t, { layer: topLayer, attachedTo: t.id }));
-    for (const i of walls1) if (meta(i).wall === "door" && meta(i).level === 1) for (const [a, b] of edges(points(i)))
-      if (h.has(along(a, b, 0.5), dpi * 0.5) && sees(along(a, b, 0.5)))
-        out.push(buildCurve().points([a, b]).tension(0).closed(false).strokeColor(COLORS.door).strokeWidth(10).layer(topLayer).zIndex(1001).disableAutoZIndex(true).locked(true).disableHit(true)
-          .metadata({ [NS]: { ours: true, key: "eavedoor" + topLayer + JSON.stringify([a, b]) } }).build());
   }
   const addWall = (p, q, blocking, one, owner) => {
     if (one === -1) [p, q] = [q, p];   // ด้านที่บังขึ้นกับลำดับจุด
@@ -1082,7 +1107,7 @@ async function createWalkTool() {
     const group = picked.includes(t.id) ? [t, ...items.filter(i => i.id !== t.id && picked.includes(i.id) && isToken(i)
       && (role === "GM" || ((meta(i).owner || i.createdUserId) === me && !i.locked)))] : [t];
     Object.assign(d, { id: t.id, dpi, cells: cellsOf(t), start: { ...t.position }, from: at, pos: { ...t.position },
-      group: group.map(i => ({ id: i.id, start: { ...i.position }, lv: meta(i).up?.level ?? 1, walls: [] })),
+      group: group.map(i => ({ id: i.id, r: cellsOf(i) * dpi * BODY, start: { ...i.position }, lv: meta(i).up?.level ?? 1, walls: [] })),
       traps: items.filter(s => meta(s).to && (meta(s).auto || (sm[NS]?.autoStairs && meta(s).stairs))) });
     // โหมดนี้ย้ายโทเคนเอง จึงต้องกันกำแพงเอง
     if ((role !== "GM" || sm[NS]?.blockGM) && sm[NS]?.block !== false) {
@@ -1099,8 +1124,18 @@ async function createWalkTool() {
   };
   // a, b = ตำแหน่งของตัวที่จับ ตัวอื่นในกลุ่มขยับเท่ากัน ติดกำแพงตัวเดียว = หยุดทั้งกลุ่ม
   const shift = (d, m, p) => ({ x: m.start.x + p.x - d.start.x, y: m.start.y + p.y - d.start.y });
-  const free = (d, a, b) => d.group.every(m => !m.walls.some(s => crosses(shift(d, m, a), shift(d, m, b), s)
-    || (segDist(shift(d, m, b), s) < d.dpi * 0.03 && segDist(shift(d, m, a), s) >= d.dpi * 0.03)));
+  const free = (d, a, b) => d.group.every(m => !m.walls.some(s => bumps(shift(d, m, a), shift(d, m, b), s, m.r)));
+  // จุดใกล้ p ที่ตัวไม่เกยกำแพง
+  const touching = (d, p) => d.group.reduce((at, m) => {
+    const q = shift(d, m, at), o = pushOut(q, m.walls, m.r);
+    return { x: at.x + o.x - q.x, y: at.y + o.y - q.y };
+  }, p);
+  // ทุกทางติด: เดินตามเส้นไปให้ไกลที่สุดจนตัวแตะกำแพง
+  const closest = (d, a, b) => {
+    let lo = 0, hi = 1;
+    for (let n = 0; n < 8; n++) { const k = (lo + hi) / 2; if (free(d, a, along(a, b, k))) lo = k; else hi = k; }
+    return lo ? along(a, b, lo) : null;
+  };
   const place = (d, p) => list => list.forEach(i => { const m = d.group.find(g => g.id === i.id); if (m) i.position = shift(d, m, p); });
   // เส้นทางลากช่วงนี้โดนหลุม/วาร์ปไหม (ตัวที่ยืนบนหลุมอยู่แล้วไม่นับ)
   const sprung = (d, a, b) => {
@@ -1172,7 +1207,8 @@ async function createWalkTool() {
     const next = raw;   // ตามเมาส์ทันที ไม่รอถาม Owlbear ทุกจังหวะ
     if (d.dead) return;
     // ชนกำแพงให้ไถลไปตามแนว ไม่ค้างอยู่กับที่
-    const to = [next, { x: next.x, y: d.pos.y }, { x: d.pos.x, y: next.y }].find(q => free(d, d.pos, q));
+    const to = [next, touching(d, next), { x: next.x, y: d.pos.y }, { x: d.pos.x, y: next.y }].find(q => free(d, d.pos, q))
+      || closest(d, d.pos, next);
     if (!to) return;
     const trap = sprung(d, d.pos, to);
     if (trap) { d.sprung = true; spring(d, trap).catch(console.error); return; }
