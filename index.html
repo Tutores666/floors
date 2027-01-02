@@ -43,7 +43,7 @@ body.hud{background:transparent;overflow:hidden}
 <script type="module">
 import OBR, { buildLight, buildWall, buildCurve } from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 import { findHouses, houseById, houseOfToken, houseId, setFloor, levelsAt, houseFor } from "./house.js";
-const NS = "local.house-floors2", VERSION = "3.86", TOOL = NS + "/tool", app = document.getElementById("app");
+const NS = "local.house-floors2", VERSION = "4.0", TOOL = NS + "/tool", app = document.getElementById("app");
 const meta = i => i.metadata[NS] || {};
 const floorName = l => l < 0 ? "ใต้ดิน " + -l : "ชั้น " + l;
 const $ = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
@@ -148,7 +148,7 @@ setTimeout(() => { try { const id = localStorage.getItem("hf-tab"); tabsEl.query
           idx >= 0 && lvls[idx + 1] != null ? move(lvls[idx + 1]) : null, idx > 0 ? move(lvls[idx - 1]) : null,
           role === "GM" ? $("input", { type: "number", min: 1, value: meta(t).range ? meta(t).range * ft : "", placeholder: "0 ft", title: "ระยะมองของโทเคนนี้ (ฟุตตามสเกลกริด) ยังไม่ตั้ง = เห็นแค่ช่องที่ยืน", style: "width:56px",
             onchange: e => edit([t.id], i => { const d = { ...meta(i) }, v = Number(e.target.value); if (v > 0) d.range = v / ft; else delete d.range; i.metadata[NS] = d; }) }) : null,
-          role === "GM" ? button("เห็นทั้งแมพ", () => edit([t.id], i => { i.metadata[NS] = { ...meta(i), far: !meta(i).far }; }), meta(t).far ? "on" : "") : null,
+          role === "GM" ? button("มองยาว", () => edit([t.id], i => { i.metadata[NS] = { ...meta(i), far: !meta(i).far }; }), meta(t).far ? "on" : "") : null,
           role === "GM" ? button("ไปดู", async () => {
             await OBR.player.setMetadata({ [NS + "/level"]: cur });
             const [w, h, k] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight(), OBR.viewport.getScale()]);
@@ -320,13 +320,12 @@ setTimeout(() => { try { const id = localStorage.getItem("hf-tab"); tabsEl.query
     };
     p.append(card("ความมืด",
       switchRow("เปิดความมืด (หมอก)", () => OBR.scene.fog.getFilled(), v => OBR.scene.fog.setFilled(v)),
-      switchRow("ใช้ Smoke จัดความมืด", async () => !!(await sceneMeta()).smoke, v => setScene({ smoke: v }), "ปิด = ใช้ของ House Floors"),
       $("div", { className: "chip", style: "white-space:normal", textContent: "ระยะมองตั้งรายโทเคนที่แท็บชั้น" }),
-      choice("อยู่นอกบ้าน (ทุกคน)", "behindBlock", [[false, "เห็นหลังบ้าน"], [true, "บ้านบัง"]]),
+      choice("เงาหลังบ้าน", "noShadow", [[false, "มีเงา"], [true, "ไม่มีเงา"]]),
+      $("div", { className: "chip", style: "white-space:normal", textContent: "มีเงา = กำแพงบ้านบังจริง มองลอดประตูเปิด/หน้าต่างได้ • ไม่มีเงา = เห็นรอบบ้านหมด แต่มองลอดเข้าบ้านไม่ได้" }),
       choice("รูปทรงระยะมอง", "shape", [["circle", "วงกลม"], ["square", "ช่อง D&D"]]),
       switchRow("ผู้เล่นแชร์สายตากัน", async () => !!(await sceneMeta()).shared, v => setScene({ shared: v }), "ปิด = ต่างคนต่างเห็น • เปิด = เห็นรวมกันทั้งทีม (เฉพาะชั้นเดียวกัน)")));
-    p.append(card("หลังคา", switchRow("โหมดกรอบบ้าน", async () => (await sceneMeta()).simple !== false, v => setScene({ simple: v }), "นอกบ้าน = เห็นทั้งแมพ • เข้ากรอบบ้าน = กำแพงบัง • เปิดแล้วสวิตช์หลังคาด้านล่างไม่มีผล"), switchRow("โหมดผสม (ทดลอง)", async () => (await sceneMeta()).cover === true, v => setScene({ cover: v }), "ไม่มีเงาหลังบ้าน • มองลอดประตู/หน้าต่างได้ • เปิดแล้วสวิตช์หลังคาเป็นหมอกไม่มีผล"), switchRow("หลังคาเป็นหมอก", async () => (await sceneMeta()).fogRoof !== false, v => setScene({ fogRoof: v }), "ต้องเปิดความมืด และตั้งระยะมองของโทเคน"), $("div", { className: "chip", style: "white-space:normal", textContent: "หลังคาของบ้านจะหายทั้งผืนเมื่อเข้าไปในบ้าน หรือมองเห็นประตูที่เปิด/หน้าต่างจากข้างนอก ส่วนที่มองไม่ถึงจะมืดด้วยหมอก" })));
-    p.append(card("การเดิน", switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "สำหรับผู้เล่น"),
+    p.append(card("การเดิน", switchRow("บันไดขึ้นลงอัตโนมัติ", async () => !!(await sceneMeta()).autoStairs, v => setScene({ autoStairs: v }), "ปิด = กดปุ่มเอง"), switchRow("กำแพงกันเดิน", async () => (await sceneMeta()).block !== false, v => setScene({ block: v }), "สำหรับผู้เล่น"),
       switchRow("กัน GM ด้วย", async () => !!(await sceneMeta()).blockGM, v => setScene({ blockGM: v }), "เปิดไว้ตอนทดสอบกำแพง/หน้าต่าง")));
   });
 
