@@ -592,7 +592,15 @@ async function render() {
   inClosed = p => roofed.some(h => indoors(h, p));
 
   // ไม่มีเงา: เอากำแพงของบ้านที่ไม่มีใครอยู่ข้างในออกจากหมอก (กำแพงเมือง/กำแพงนอกบ้านยังบังเสมอ)
-  const shut = noShadow && !gm && viewLevel === 1 ? buildings.filter(h => !viewers.some(t => !meta(t).up && indoors(h, t.position))) : [];
+  // ไม่มีเงา แต่ยังมองลอดเข้าบ้านได้: ยืนใกล้และเห็นหน้าต่าง/ประตูเปิด = บ้านหลังนั้นใช้หมอกจริงชั่วคราว
+  const PEEK = 4 * dpi;   // ระยะจากช่องเปิด (4 ช่อง = 20 ft)
+  const holes1 = noShadow && !gm && viewLevel === 1
+    ? gapsOf(walls1.filter(i => meta(i).level === 1)).flatMap(g => edges(g)) : [];
+  const seenHoles = holes1.filter(([a, b]) => [0.5, 0.2, 0.8].some(k => { const q = along(a, b, k);
+    return sees(q) && eyes.some(e => reachDist(e, q) <= PEEK); }));
+  const peeked = new Set(buildings.filter(h => seenHoles.some(([a, b]) => h.has(along(a, b, 0.5), dpi * 0.5))));
+  if (peeked.size) noShadowMode = false;   // ต้องสร้างแสงใหม่ระหว่างลาก ช่องมองจะได้ขยับตาม
+  const shut = noShadow && !gm && viewLevel === 1 ? buildings.filter(h => !peeked.has(h) && !viewers.some(t => !meta(t).up && indoors(h, t.position))) : [];
   const partOf = (h, i) => meta(i).wall === "house" ? h.ids.has(i.id)
     : meta(i).level === 1 && edges(points(i)).flatMap(([a, b]) => [a, along(a, b, 0.5), b]).every(p => h.has(p, dpi * 0.75));
   const wallKey = `${viewLevel}|${shut.map(h => houseId(h))}`;
@@ -609,7 +617,7 @@ async function render() {
 
   // หลังคาที่อยู่สูงกว่าเรา = อยู่ในชั้นหมอก Owlbear เปิดให้เห็นเองตรงที่แสงไปถึง
   for (const h of roofed) for (const r of roofsOn(h)) {
-    const layer = noShadow || (up && roofLv(h, r) <= up.level) ? "ATTACHMENT" : "FOG", z = roofZ(r);
+    const layer = (noShadow && !peeked.has(h)) || (up && roofLv(h, r) <= up.level) ? "ATTACHMENT" : "FOG", z = roofZ(r);
     out.push(copy(`roof-${layer}-${z}-${r.id}`, r, { layer, zIndex: z, disableAutoZIndex: true, visible: true }));
   }
   // ไม่มีเงา: บ้านที่ไม่มีรูปหลังคา ปิดพื้นในกรอบด้วยแผ่นสีหมอก
